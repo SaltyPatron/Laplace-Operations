@@ -7,7 +7,7 @@
   The builds run in the developer shell (LAPLACE_DEVSHELL) under the floating-point contract (toolchain\laplace.cmake,
   LAPLACE_MATH). A build tree keeps the flags it was configured with, so one made under another contract is made fresh.
 #>
-param([string]$Step = '')
+param([string]$Step = '', [switch]$ExtensionOnly)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\laplace.env.ps1"
 # the developer shell, unless it is already loaded: icx alone on the PATH is not it (laplace.env.ps1 puts oneAPI's bin
@@ -22,7 +22,8 @@ $nativePrefix = & "$PSScriptRoot\native-package.ps1" (Join-Path $env:LAPLACE_SRC
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $nativeConfig = Join-Path $nativePrefix 'lib\cmake\LaplaceNative'
 
-foreach ($r in 'Laplace-postgres', 'Laplace-Engine') {
+$reposToBuild = if ($ExtensionOnly) { @('Laplace-postgres') } else { @('Laplace-postgres', 'Laplace-Engine') }
+foreach ($r in $reposToBuild) {
     $b = Join-Path (Join-Path $env:LAPLACE_BUILD $r) 'icx-release'; $mark = Join-Path $b '.contract'
     if ((Test-Path $b) -and -not ((Test-Path $mark) -and (Get-Content $mark -Raw) -eq $contract)) {
         "$r`: the build tree was configured under another contract: made fresh"; Remove-Item $b -Recurse -Force
@@ -34,26 +35,43 @@ foreach ($r in 'Laplace-postgres', 'Laplace-Engine') {
     Set-Content -Path $mark -Value $contract -NoNewline
 }
 
+function Install-StagedFile([string]$SourcePath, [string]$TargetPath) {
+    New-Item -ItemType Directory -Force (Split-Path $TargetPath) | Out-Null
+    # a displaced file still mapped by a backend cannot be removed or renamed onto: each gets its own stale name, and
+    # every stale one that can go, goes
+    Get-ChildItem "$TargetPath.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    if (Test-Path $TargetPath) { Move-Item $TargetPath ("{0}.old-{1:yyyyMMddHHmmss}" -f $TargetPath, (Get-Date)) -Force }
+    Copy-Item -LiteralPath $SourcePath -Destination $TargetPath -Force
+    Get-ChildItem "$TargetPath.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
 if ($Step -eq 'install') {
     # Installed by rename, never by overwriting in place: a backend that has the old library mapped keeps the old file.
-    # CMake stages the install under DESTDIR, dropping the drive letter; each file then moves into place.
+    # CMake stages the install under DESTDIR, dropping the drive letter; each file then installs into LAPLACE_PG_DIR
+    # and, when LAPLACE_DEPLOY holds a shadowing extension/lib tree, mirrors into it so PostgreSQL and IIS migrations
+    # always see the newly built control, SQL, and DLL generation.
     $stage = Join-Path $env:LAPLACE_WORK 'stage\extension'; Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
     $env:DESTDIR = $stage
     try { & cmake.exe --install (Join-Path $env:LAPLACE_BUILD 'Laplace-postgres\icx-release') | Out-Null; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
     finally { Remove-Item Env:DESTDIR -ErrorAction SilentlyContinue }
     $drive = Split-Path $env:LAPLACE_PG_DIR -Qualifier
+    $pgNorm = [IO.Path]::GetFullPath($env:LAPLACE_PG_DIR).TrimEnd('\') + '\'
+    $deployRoot = if ($env:LAPLACE_DEPLOY) { [IO.Path]::GetFullPath($env:LAPLACE_DEPLOY) } else { $null }
+    $syncDeploy = $deployRoot -and (Test-Path -LiteralPath (Join-Path $deployRoot 'share\extension') -PathType Container)
     foreach ($f in Get-ChildItem $stage -Recurse -File) {
         $to = Join-Path $drive $f.FullName.Substring($stage.Length).TrimStart('\')
-        New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
-        # a displaced file still mapped by a backend cannot be removed or renamed onto: each gets its own stale name, and
-        # every stale one that can go, goes
-        Get-ChildItem "$to.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-        if (Test-Path $to) { Move-Item $to ("{0}.old-{1:yyyyMMddHHmmss}" -f $to, (Get-Date)) -Force }
-        Move-Item $f.FullName $to -Force
-        Get-ChildItem "$to.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        Install-StagedFile $f.FullName $to
+        if ($syncDeploy -and $to.StartsWith($pgNorm, [StringComparison]::OrdinalIgnoreCase)) {
+            $rel = $to.Substring($pgNorm.Length)
+            if ($rel -match '^(share\\extension|lib)\\') {
+                Install-StagedFile $f.FullName (Join-Path $deployRoot $rel)
+            }
+        }
     }
     Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
-    "extension installed into $env:LAPLACE_PG_DIR"
+    "extension installed into $env:LAPLACE_PG_DIR" + $(if ($syncDeploy) { " and $deployRoot" } else { '' })
 }
-& (Join-Path $env:LAPLACE_BUILD 'Laplace-Engine\icx-release\laplace.exe') 2>&1 | Select-Object -Last 5
+if (-not $ExtensionOnly) {
+    & (Join-Path $env:LAPLACE_BUILD 'Laplace-Engine\icx-release\laplace.exe') 2>&1 | Select-Object -Last 5
+}
 exit 0

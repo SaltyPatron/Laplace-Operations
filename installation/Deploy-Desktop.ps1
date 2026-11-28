@@ -69,7 +69,10 @@ $mono=@($selected | Where-Object {$_ -notin @('modular','modular-web')} | Sort-O
 $modular=if($selected.Contains('modular')){Get-DesktopClientDeclaration $ModularInstallation}else{$null}
 $scope=if($modular){if($mono.Count){'all'}else{'modular'}}else{'monorepo'}
 $steps=@()
-if($selected.Contains('postgres')){$steps+=@{name='Apply and verify PostgreSQL tuning';script="$operations/tune-pg.ps1";arguments=@();inputs=@('Laplace-Operations')}}
+if($selected.Contains('postgres')){
+    $steps+=@{name='Apply and verify PostgreSQL tuning';script="$operations/tune-pg.ps1";arguments=@();inputs=@('Laplace-Operations')}
+    $steps+=@{name='Build and install Laplace PostgreSQL extension';script="$operations/build.ps1";arguments=@('install','-ExtensionOnly');inputs=@('Laplace-Native','Laplace-postgres','Laplace-Operations')}
+}
 if($mono.Count){
     if($Package){
         $steps+=@{name='Activate verified prepared IIS package';script="$source/deploy/windows/Publish-IisRuntime.ps1";arguments=@('-Package',$Package)}

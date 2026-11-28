@@ -98,6 +98,17 @@ install_prepared_inputs() (
 step tune-pg    bash "$here/tune-pg.sh"                          # the server's settings: apply, reload, check. a drift fails the deploy
 step build      "$here/build.sh" install
 
+# build.sh install placed Laplace-postgres in $LAPLACE_PG_DIR ($system/$libdir).
+# Clear any per-database override (such as an older monorepo prefix) that would shadow it.
+reset_extension_paths() {
+  [ -n "$db" ] || return 0
+  psql -X "$(echo "$LAPLACE_CONNINFO" | sed 's/dbname=[^ ]*/dbname=postgres/')" -v ON_ERROR_STOP=1 -v db="$db" -q <<'SQL'
+SELECT format('ALTER DATABASE %I RESET extension_control_path', datname) FROM pg_database WHERE datname = :'db' \gexec
+SELECT format('ALTER DATABASE %I RESET dynamic_library_path', datname) FROM pg_database WHERE datname = :'db' \gexec
+SQL
+}
+step pg-paths   reset_extension_paths
+
 # Generation is owned by Native verification. Delivery installs that verified closure
 # after building the readers, keeping the declared permanent paths used by services.
 if [ -n "${LAPLACE_PREPARED_INPUTS:-}" ]; then
