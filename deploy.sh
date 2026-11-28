@@ -99,13 +99,26 @@ step tune-pg    bash "$here/tune-pg.sh"                          # the server's 
 step build      "$here/build.sh" install
 
 # build.sh install placed Laplace-postgres in $LAPLACE_PG_DIR ($system/$libdir).
-# Clear any per-database override (such as an older monorepo prefix) that would shadow it.
+# Clear any per-database override (such as an older monorepo prefix) that would shadow it,
+# and rebind existing extension functions to the newly installed module before ALTER EXTENSION UPDATE.
 reset_extension_paths() {
   [ -n "$db" ] || return 0
   psql -X "$(echo "$LAPLACE_CONNINFO" | sed 's/dbname=[^ ]*/dbname=postgres/')" -v ON_ERROR_STOP=1 -v db="$db" -q <<'SQL'
 SELECT format('ALTER DATABASE %I RESET extension_control_path', datname) FROM pg_database WHERE datname = :'db' \gexec
 SELECT format('ALTER DATABASE %I RESET dynamic_library_path', datname) FROM pg_database WHERE datname = :'db' \gexec
 SQL
+  mod=$(sed -n "s/^module_pathname *= *'\([^']*\)'.*/\1/p" "$LAPLACE_PG_DIR/share/extension/laplace.control" 2>/dev/null | head -1)
+  if [ -n "$mod" ] && psql -X "$(echo "$LAPLACE_CONNINFO" | sed 's/dbname=[^ ]*/dbname=postgres/')" -Atc "SELECT 1 FROM pg_database WHERE datname = '$db'" | grep -qx 1; then
+    psql -X "$LAPLACE_CONNINFO" -v ON_ERROR_STOP=1 -v mod="$mod" -q <<'SQL'
+SELECT format(
+  'CREATE OR REPLACE FUNCTION %I.laplace_restore_function_bindings() RETURNS void LANGUAGE c AS %L, %L; SELECT %I.laplace_restore_function_bindings();',
+  n.nspname, :'mod', 'laplace_restore_function_bindings', n.nspname
+)
+FROM pg_extension e
+JOIN pg_namespace n ON n.oid = e.extnamespace
+WHERE e.extname = 'laplace' \gexec
+SQL
+  fi
 }
 step pg-paths   reset_extension_paths
 
