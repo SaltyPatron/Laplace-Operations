@@ -29,6 +29,8 @@ if($Installed){
         if($selected.host -ine $declared.host -or $selected.socket -ine $declared.socket -or $selected.database -cne $declared.database){throw 'The installed database differs from the declared modular target.'}
         $receipt.installation=$profile.installation;$receipt.release=$selected.release
         [string[]]$options=if($Drop -eq 'drop'){@('--drop')}else{@()}
+        & pwsh -NoProfile -File "$PSScriptRoot/installation/Reset-PgExtensionPaths.ps1" -Database $selected.database 2>&1 | Tee-Object -FilePath (Join-Path $run 'pg-paths.log')
+        if($LASTEXITCODE){throw "PostgreSQL extension path reset exited $LASTEXITCODE. See $run/pg-paths.log"}
         & py -3 "$PSScriptRoot/installation/deploy-client.py" --configuration $declared.operator_client.configuration --psql (Join-Path $env:LAPLACE_PG_DIR 'bin/psql.exe') @options 2>&1 | Tee-Object -FilePath (Join-Path $run 'deploy.log')
         if($LASTEXITCODE){throw "Installed database deployment exited $LASTEXITCODE. See $run/deploy.log"}
         $receipt.completed=$true
@@ -75,6 +77,7 @@ function Step([string]$name, [scriptblock]$body) {
 
 Step tune-pg  { & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'tune-pg.ps1') }       # the server's settings: apply, reload, check. a drift fails the deploy
 Step build    { & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1') install }
+Step pg-paths { & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'installation\Reset-PgExtensionPaths.ps1') -Database $db }
 Step highway-fingerprint { & laplace.exe highway --fingerprint }
 if (-not (Get-ChildItem $env:LAPLACE_GRAMMARS -ErrorAction SilentlyContinue)) {
     Step grammars { & 'C:\Program Files\Git\bin\bash.exe' (Join-Path $env:LAPLACE_SRC 'Laplace-Engine\tools\build_grammars.sh') $env:LAPLACE_GRAMMAR_SRC $env:LAPLACE_GRAMMARS }

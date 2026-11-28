@@ -315,12 +315,18 @@ if ($Operation -eq 'db') {
             $invokeDb = Join-Path $source 'deploy/windows/Invoke-IisDatabase.ps1'
             $result=0
             try {
-                foreach ($scope in $scopes) {
-                    $dbArgs = @('-NoProfile','-File',$invokeDb,'-Installation',$iisConfig,'-Database',$scope,'-Operation',$DatabaseOperation)
-                    if ($Yes) { $dbArgs += '-Yes' }
-                    & pwsh @dbArgs
-                    $result=$LASTEXITCODE
-                    if ($result) { break }
+                if (($scopes -contains 'substrate') -and $DatabaseOperation -in @('migrate','repair','remigrate','recreate')) {
+                    & pwsh -NoProfile -File "$PSScriptRoot/installation/Reset-PgExtensionPaths.ps1"
+                    $result = $LASTEXITCODE
+                }
+                if ($result -eq 0) {
+                    foreach ($scope in $scopes) {
+                        $dbArgs = @('-NoProfile','-File',$invokeDb,'-Installation',$iisConfig,'-Database',$scope,'-Operation',$DatabaseOperation)
+                        if ($Yes) { $dbArgs += '-Yes' }
+                        & pwsh @dbArgs
+                        $result=$LASTEXITCODE
+                        if ($result) { break }
+                    }
                 }
                 if ($result -eq 0 -and ($scopes -contains 'substrate') -and $DatabaseOperation -in @('migrate','repair','remigrate','recreate')) {
                     $laplaceCmd = Join-Path $env:LOCALAPPDATA 'Laplace\bin\laplace.cmd'
@@ -347,6 +353,10 @@ if ($Operation -eq 'db') {
             $env:LAPLACE_APP_DB = "Host=$env:LAPLACE_PGHOST;Port=$env:LAPLACE_PGPORT;Username=$env:LAPLACE_PGUSER;Database=$appDbName;Command Timeout=0"
         }
         foreach ($scope in $scopes) {
+            if ($scope -eq 'substrate' -and $DatabaseOperation -in @('migrate','repair','remigrate','recreate')) {
+                & pwsh -NoProfile -File "$PSScriptRoot/installation/Reset-PgExtensionPaths.ps1"
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
             $commands = switch ("$scope`:$DatabaseOperation") {
                 'application:status'    { @(@('app-status'), @('app-check')) }
                 'application:migrate'   { @(@('app-up'), @('app-check')) }

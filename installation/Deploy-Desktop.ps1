@@ -72,6 +72,7 @@ $steps=@()
 if($selected.Contains('postgres')){
     $steps+=@{name='Apply and verify PostgreSQL tuning';script="$operations/tune-pg.ps1";arguments=@();inputs=@('Laplace-Operations')}
     $steps+=@{name='Build and install Laplace PostgreSQL extension';script="$operations/build.ps1";arguments=@('install','-ExtensionOnly');inputs=@('Laplace-Native','Laplace-postgres','Laplace-Operations')}
+    $steps+=@{name='Reset PostgreSQL extension paths and rebind functions';script="$PSScriptRoot/Reset-PgExtensionPaths.ps1";arguments=@();inputs=@('Laplace-Native','Laplace-postgres','Laplace-Operations')}
 }
 if($mono.Count){
     if($Package){
