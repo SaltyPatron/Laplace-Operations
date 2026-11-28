@@ -42,8 +42,8 @@ if (-not $Plan -and -not $Package -and -not $AsIs -and -not $env:LAPLACE_DEPLOY_
         # bare "-Name:" token, which shifts every argument after it.
         $again = @()
         foreach ($entry in $PSBoundParameters.GetEnumerator()) {
-            if ($entry.Value -is [System.Management.Automation.SwitchParameter]) { if ($entry.Value.IsPresent) { $again += '-' + $entry.Key } }
-            elseif ("$($entry.Value)") { $again += @('-' + $entry.Key, [string]$entry.Value) }
+            if ($entry.Value -is [System.Management.Automation.SwitchParameter]) { if ($entry.Value.IsPresent) { $again += ('-' + $entry.Key) } }
+            elseif ("$($entry.Value)") { $again += ('-' + $entry.Key); $again += [string]$entry.Value }
         }
         & pwsh -NoProfile -File $PSCommandPath @again
         exit $LASTEXITCODE
