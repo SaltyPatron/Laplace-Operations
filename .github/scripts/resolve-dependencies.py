@@ -63,9 +63,10 @@ def resolve(owner, event_name, event, request, lock):
         if not isinstance(triggering_sha, str) or not re.fullmatch(r'[0-9a-f]{40}', triggering_sha):
             raise ValueError('Dispatch must identify a full commit SHA')
     revisions = {}
+    advance_siblings = advance or event_name == 'repository_dispatch'
     for key, name in COMPONENTS.items():
         repo = f'{owner}/{name}'
-        if repo == repository or advance:
+        if repo == repository or advance_siblings:
             main = request(f'/repos/{repo}/commits/main')['sha']
             if not re.fullmatch(r'[0-9a-f]{40}', main):
                 raise ValueError('GitHub returned an invalid main revision')
@@ -76,8 +77,9 @@ def resolve(owner, event_name, event, request, lock):
             # A dispatch delivered after a later revision of the same component was verified does not move it back.
             behind = request(f'/repos/{repo}/compare/{lock[key]}...{triggering_sha}')['status'] == 'behind'
             revisions[key] = lock[key] if behind else triggering_sha
-        elif advance:
-            revisions[key] = main
+        elif advance_siblings:
+            behind = main != lock[key] and request(f'/repos/{repo}/compare/{lock[key]}...{main}')['status'] == 'behind'
+            revisions[key] = lock[key] if behind else main
         else:
             revisions[key] = lock[key]
     return revisions

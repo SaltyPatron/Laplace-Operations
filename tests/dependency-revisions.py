@@ -39,15 +39,18 @@ class Revisions(unittest.TestCase):
             resolver.resolve('owner', 'workflow_dispatch', {'inputs': {'engine_revision': 'main'}},
                              lambda _: self.fail('invalid revision reached GitHub'), LOCK)
 
-    def test_dispatch_replaces_only_its_component(self):
+    def test_dispatch_advances_triggering_and_newer_main_siblings(self):
         result = resolver.resolve('owner', 'repository_dispatch', {'client_payload': {
             'repository': 'owner/Laplace-Engine', 'sha': 'b' * 40}}, github(), LOCK)
-        self.assertEqual(result, dict(LOCK, engine='b' * 40))
+        expected = dict.fromkeys(resolver.COMPONENTS, 'a' * 40)
+        expected['engine'] = 'b' * 40
+        self.assertEqual(result, expected)
 
     def test_late_dispatch_never_moves_a_component_back(self):
         result = resolver.resolve('owner', 'repository_dispatch', {'client_payload': {
             'repository': 'owner/Laplace-MCP', 'sha': 'c' * 40}}, github(against_lock='behind'), LOCK)
         self.assertEqual(result['mcp'], 'd' * 40)
+        self.assertEqual(result['engine'], 'd' * 40)
 
     def test_untrusted_payloads_fail_before_api_access(self):
         for repo, sha in [('stranger/Laplace-Native', 'b' * 40), ('owner/Laplace-Native', 'main'),
