@@ -10,7 +10,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-z][a-z0-9_-]*$')][string]$AdminRole,
     [ValidateRange(1,65535)][int]$Port = 5432,
     [ValidatePattern('^[a-z][a-z0-9_-]*$')][string]$Role = 'laplace_runtime',
-    [string]$HostLock = '/run/lock/laplace/host-resource.lock'
+    [string]$HostLock = '/run/lock/laplace/host-resource.lock',
+    [switch]$AllowTargetChange
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/process.ps1"
@@ -24,9 +25,12 @@ if ('substrate' -notin @($names)) {
     }
     $null = Invoke-Program bao @('kv','put','-cas=0',$path,'-') ($record | ConvertTo-Json -Compress)
 }
-$record = (Invoke-Program bao @('kv','get','-format=json',$path) | ConvertFrom-Json).data.data
-if ($record.database_host -ne $DatabaseHost -or $record.database -ne $Database -or $record.role -ne $Role -or $record.port -ne $Port) {
-    throw 'Existing substrate credential names a different selection; refusing implicit replacement.'
+$current = (Invoke-Program bao @('kv','get','-format=json',$path) | ConvertFrom-Json).data
+$record = $current.data
+$version = [int]$current.metadata.version
+$selectionChanged = ($record.database_host -ne $DatabaseHost -or $record.database -ne $Database -or $record.role -ne $Role -or [int]$record.port -ne $Port)
+if ($selectionChanged -and -not $AllowTargetChange) {
+    throw 'Existing substrate credential names a different selection; refusing implicit replacement. Use secrets/substrate-reconciler.ps1 -Phase reconcile for automated RBAC target switching, or pass -AllowTargetChange explicitly.'
 }
 $payload = @{
     database = $Database; role = $Role; password = $record.password; client_address = $ClientAddress
@@ -35,5 +39,13 @@ $payload = @{
 $program = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PSScriptRoot/database-role.py"))
 $command = "python3 -c 'import base64;exec(base64.b64decode(`"$program`"))'"
 Invoke-Program ssh @('-o','BatchMode=yes','-o','ConnectTimeout=10',$DatabaseHost,$command) ($payload | ConvertTo-Json -Compress)
-$payload = $null; $record = $null
+if ($selectionChanged -and $AllowTargetChange) {
+    $updated = @{
+        database_host = $DatabaseHost; database = $Database; role = $Role; port = $Port
+        password = $record.password
+    }
+    $null = Invoke-Program bao @('kv','put',"-cas=$version",$path,'-') ($updated | ConvertTo-Json -Compress)
+    $updated = $null
+}
+$payload = $null; $record = $null; $current = $null
 Write-Output "Substrate credential stored at $path; install it on the consumer before selecting this target."
