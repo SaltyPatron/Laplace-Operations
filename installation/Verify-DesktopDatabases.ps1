@@ -145,9 +145,20 @@ WHERE e.extname='laplace';
     $ready=$null
     $uci=@{status='not_declared'}
     if($Scope -ne 'modular'){
-        $readyResp=Invoke-WebRequest https://dev.hartonomous.com/health/ready -TimeoutSec 20 -SkipHttpErrorCheck
-        $ready=$readyResp.Content|ConvertFrom-Json
-        if(-not $ready.substrate_reachable -or -not $ready.perfcache_ready){throw 'Installed desktop IIS substrate or native perfcache is unavailable.'}
+        # After a database recreate or PostgreSQL restart, IIS's Npgsql pool may
+        # hold one dead socket to the old database OID; probing evicts it so the
+        # next attempt opens a fresh connection.
+        $readyResp=$null;$ready=$null
+        for($attempt=1;$attempt -le 3;$attempt++){
+            $readyResp=Invoke-WebRequest https://dev.hartonomous.com/health/ready -TimeoutSec 20 -SkipHttpErrorCheck
+            try { $ready=$readyResp.Content|ConvertFrom-Json } catch { $ready=$null }
+            if($ready -and $ready.substrate_reachable -and $ready.perfcache_ready){ break }
+            if($attempt -lt 3){ Start-Sleep -Seconds 1 }
+        }
+        if(-not $ready -or -not $ready.substrate_reachable -or -not $ready.perfcache_ready){
+            $detail=if($readyResp){"HTTP $($readyResp.StatusCode): $($readyResp.Content)"}else{'no response'}
+            throw "Installed desktop IIS substrate or native perfcache is unavailable ($detail)."
+        }
         $developmentPath=if($env:LAPLACE_DEVELOPMENT_INSTALLATION){$env:LAPLACE_DEVELOPMENT_INSTALLATION}else{Join-Path $PSScriptRoot '../development/installation.json'}
         $development=Get-Content -LiteralPath $developmentPath -Raw|ConvertFrom-Json
         if($development.uci){
