@@ -243,7 +243,7 @@ plan() {  # every derived quantity as NAME=value lines; declared() formats them
   min_wal_mb=$(clamp $((wal_mb / 8)) 80 4096)
   wal_buf_kb=$(clamp $((shared_kb / 32)) 16384 $((wal_mb * 1024 / 16)))
   # the processors: parallel query on the cores (a sibling thread is not another core), asynchronous reads on the threads
-  par=$cores; gather=$((cores / 2)); avw=$(max 3 $((cores / 2))); iow=$(clamp $((threads * 2 / 3)) 1 32); mwp=$((par + 4))
+  par=$cores; gather=$((cores / 2)); avw=$(clamp $((cores / 2)) 3 6); iow=$(clamp $((threads * 2 / 3)) 1 32); mwp=$((par + 4))
   # the connection plan: who may be connected at once. substrate: the ingest's fan (one coordinator, two a core, three
   # observers: the monorepo's measured population), the serving pools, the maintenance workers; app: the serving pools
   # and the maintenance workers. The serving pools are the host's services' (the API, the MCP, the runners' checks, a
@@ -362,14 +362,14 @@ max_parallel_workers_per_gather  $(v gather)
 max_parallel_maintenance_workers $(v gather)
 jit                              off
 enable_parallel_append           on
-gin_pending_list_limit           32MB
+gin_pending_list_limit           256MB
 autovacuum_max_workers           $(v avw)
-autovacuum_naptime               10s
-autovacuum_vacuum_cost_delay     0
+autovacuum_naptime               30s
+autovacuum_vacuum_cost_delay     2ms
 autovacuum_vacuum_cost_limit     2000
 autovacuum_vacuum_scale_factor   0.05
 autovacuum_analyze_scale_factor  0.02
-autovacuum_vacuum_insert_scale_factor 0.01
+autovacuum_vacuum_insert_scale_factor 0.20
 max_locks_per_transaction        $(v locks)
 shared_preload_libraries         pg_stat_statements,auto_explain
 pg_stat_statements.track         $pgss_track

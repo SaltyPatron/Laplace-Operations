@@ -176,7 +176,7 @@ function TuneResolveWorkload([int]$threads, [int]$cores) {
         'substrate' { $ingest = 1 + 2 * $cores + 3; $serving = if ($null -ne $declaredServing) { $declaredServing } else { 4 * $threads }; $locks = 1024 }
         'app'       { $ingest = 0; $serving = if ($null -ne $declaredServing) { $declaredServing } else { [math]::Max(16, 8 * $threads) }; $locks = 64 }
     }
-    $reservedConns = 3; $conns = $ingest + $serving + [math]::Max(3, (TuneDiv $cores 2)) + $reservedConns
+    $reservedConns = 3; $conns = $ingest + $serving + [math]::Min([math]::Max(3, (TuneDiv $cores 2)), 6) + $reservedConns
     $activeText = if ($env:LAPLACE_PG_ACTIVE_QUERIES) { $env:LAPLACE_PG_ACTIVE_QUERIES } else { "$([math]::Min($cores, $conns - $reservedConns))" }
     if ($activeText -notmatch '^[1-9][0-9]{0,5}$' -or [int]$activeText -gt ($conns - $reservedConns)) {
         throw 'tune-pg: LAPLACE_PG_ACTIVE_QUERIES must be positive and fit non-reserved connection capacity'
@@ -248,7 +248,7 @@ function TunePlan {   # every derived quantity, tune-pg.sh's plan(): the same na
     $walMB = [math]::Max($walMB, 1024)
     $minWalMB = [math]::Min([math]::Max((TuneDiv $walMB 8), 80), 4096)
     $walBufKB = [math]::Min([math]::Max((TuneDiv $sharedKB 32), 16384), (TuneDiv ($walMB * 1024) 16))
-    $par = $cores; $gather = TuneDiv $cores 2; $avw = [math]::Max(3, $gather); $iow = [math]::Min([math]::Max((TuneDiv ($threads * 2) 3), 1), 32); $mwp = $par + 4
+    $par = $cores; $gather = TuneDiv $cores 2; $avw = [math]::Min([math]::Max(3, $gather), 6); $iow = [math]::Min([math]::Max((TuneDiv ($threads * 2) 3), 1), 32); $mwp = $par + 4
     $ingest = $w.ingest; $serving = $w.serving; $locks = $w.locks; $reservedConns = 3; $conns = $ingest + $serving + $avw + $reservedConns; $active = $w.active; $workNodes = $w.work_nodes
     $maintDomKB = TuneDiv $privateKB 4; $mwmKB = [math]::Max((TuneDiv $maintDomKB 2), 65536); $avwmKB = [math]::Max((TuneDiv $maintDomKB (2 * $avw)), 1024)
     $tempKB = 8192; $tempTotalKB = $conns * $tempKB
@@ -340,14 +340,14 @@ function TuneDeclared {
         max_parallel_maintenance_workers = "$($p.gather)"
         jit                              = 'off'
         enable_parallel_append           = 'on'
-        gin_pending_list_limit           = '32MB'
+        gin_pending_list_limit           = '256MB'
         autovacuum_max_workers           = "$($p.avw)"
-        autovacuum_naptime               = '10s'
-        autovacuum_vacuum_cost_delay     = '0'
+        autovacuum_naptime               = '30s'
+        autovacuum_vacuum_cost_delay     = '2ms'
         autovacuum_vacuum_cost_limit     = '2000'
         autovacuum_vacuum_scale_factor   = '0.05'
         autovacuum_analyze_scale_factor  = '0.02'
-        autovacuum_vacuum_insert_scale_factor = '0.01'
+        autovacuum_vacuum_insert_scale_factor = '0.20'
         max_locks_per_transaction        = "$($p.locks)"
         shared_preload_libraries         = ($preload -join ',')
         'pg_stat_statements.track'       = $(if ($trace -eq 'full') { 'all' } elseif ($trace -eq 'reduced') { 'top' } else { 'none' })
