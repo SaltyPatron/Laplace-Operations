@@ -16,8 +16,8 @@
   "socket": "HART-DESKTOP",
   "port": 5432,
   "database": "laplace",
-  "threads": 8,
-  "batch_mb": 256,
+  "threads": 24,
+  "batch_mb": 2048,
   "runtime_directories": [
     "D:/Libraries/postgresql/18.6/bin",
     "D:/Libraries/icu/78.3/bin64",

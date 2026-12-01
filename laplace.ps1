@@ -400,7 +400,7 @@ if ($Operation -in @('ingest','seed','sources','data')) {
         switch ($Operation) {
             'ingest'  { & pwsh -NoProfile -File "$PSScriptRoot/ingest.ps1" @Names; exit $LASTEXITCODE }
             'seed'    { & pwsh -NoProfile -File "$PSScriptRoot/deploy.ps1" drop -Installed; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-                        & pwsh -NoProfile -File "$PSScriptRoot/ingest.ps1" @Names; exit $LASTEXITCODE }
+                        & pwsh -NoProfile -File "$PSScriptRoot/ingest.ps1" -DeferIndexes @Names; exit $LASTEXITCODE }
             'sources' { $laplace = Join-Path $env:LOCALAPPDATA 'Laplace/bin/laplace.cmd'
                         if (-not (Test-Path -LiteralPath $laplace -PathType Leaf)) { throw 'The modular client is not installed. Run setup.ps1 client for this host.' }
                         $raw = & $laplace ingest --catalog
