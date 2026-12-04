@@ -292,8 +292,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: { persist-credentials: false, path: Laplace-Operations, clean: false }
       - name: the ingest, its status, and its measurements
-        env:
-          LAPLACE_DEFER_INDEXES: '1'
         run: ./Laplace-Operations/ingest.sh
       - name: the database holds the stamp it was seeded from
         run: ./Laplace-Operations/seed-stamp.sh seeded

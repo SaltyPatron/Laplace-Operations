@@ -1,3 +1,3 @@
 # Laplace-Operations
 
-Documentation: [Laplace-Wiki](https://github.com/SaltyPatron/Laplace-Wiki/tree/main/Repositories/Laplace-Operations).
+Documentation: [Laplace-Wiki — Operations](https://github.com/SaltyPatron/Laplace-Wiki/blob/main/Operations/README.md).

@@ -4,7 +4,6 @@
    Native ingestion owns its progress, source logs and database lifecycle.
    Use laplace bench separately when an operator requests a benchmark. #>
 param(
-    [switch]$DeferIndexes,
     [Parameter(ValueFromRemainingArguments)][string[]]$Sources = @()
 )
 $ErrorActionPreference = 'Stop'
@@ -13,7 +12,6 @@ if(-not(Test-Path -LiteralPath $laplace -PathType Leaf)){
     throw 'The modular client is not installed. Run setup.ps1 client for this host before ingestion.'
 }
 $ingestArgs = @('ingest')
-if ($DeferIndexes) { $ingestArgs += '--defer-indexes' }
 if ($Sources) { $ingestArgs += $Sources }
 & $laplace @ingestArgs
 exit $LASTEXITCODE

@@ -85,9 +85,7 @@ statements_summary(){ sql "SELECT calls, round(total_exec_time / 1000) AS s, rou
 sql "SELECT pg_stat_statements_reset()" >/dev/null || echo "  pg_stat_statements was not emptied: the statements report counts from before this run" >&2
 
 # shellcheck disable=SC2086
-defer_flag=""
-[ "${LAPLACE_DEFER_INDEXES:-0}" = "1" ] && defer_flag="--defer-indexes"
-step ingest     prof laplace ingest $defer_flag ${*:-$LAPLACE_SOURCES}        # the sources named, or every source in order
+step ingest     prof laplace ingest ${*:-$LAPLACE_SOURCES}                     # the sources named, or every source in order
 wal_stop
 step wal        wal_summary
 step profile    perf_summary
