@@ -265,15 +265,6 @@ jobs:
         with:
           finish-job: 'false'
           receipt: ${{ runner.temp }}/storage.json
-      - name: Retain deployment cleanup evidence
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: storage-staging-${{ github.run_id }}
-          path: ${{ runner.temp }}/storage.json
-          if-no-files-found: warn
-          retention-days: 1
   checks:
     needs: deploy
     runs-on: [self-hosted, laplace, Laplace-Operations, staging]
