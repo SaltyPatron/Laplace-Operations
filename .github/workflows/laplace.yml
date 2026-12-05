@@ -312,6 +312,7 @@ jobs:
       # The version lock moves only here: to the set this deployment built, installed and verified. Its commit is
       # excluded from the push trigger, so recording it deploys nothing.
       - name: Advance the version lock to the verified revisions
+        id: lock
         working-directory: Laplace-Operations
         env:
           TOKEN: ${{ secrets.LAPLACE_CHECKOUT }}
@@ -325,10 +326,16 @@ jobs:
             git diff --quiet -- components.lock.tsv && exit 0
             git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
               commit -q -m "Version lock: the revisions staging verified (run ${{ github.run_id }})" -- components.lock.tsv
-            git push -q "$remote" HEAD:main && exit 0
+            git push -q "$remote" HEAD:main && { echo advanced=true >> "$GITHUB_OUTPUT"; exit 0; }
             sleep 10
           done
           echo "::error::the version lock could not be pushed"; exit 1
+      # A newly verified set reaches production: the product delivery builds from this lock and promotes to hart-prod.
+      - name: Promote the verified set to hart-prod
+        if: steps.lock.outputs.advanced == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.LAPLACE_CHECKOUT }}
+        run: gh workflow run laplace.yml --repo "${{ github.repository_owner }}/Laplace" --ref main -f promote=true
   reads:
     needs: [deploy, checks, ingest]
     if: always() && needs.deploy.result == 'success' && needs.checks.result == 'success' && needs.ingest.result != 'failure' && needs.ingest.result != 'cancelled'
