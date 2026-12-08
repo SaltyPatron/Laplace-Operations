@@ -62,7 +62,7 @@ Execute bottom-up by architectural dependency. **Never build upper layers on top
 
 Any agent touching these areas must verify real end-to-end execution rather than treating partial implementations as finished:
 
-1. **`Laplace-Engine/src/chess/chess_search.c`:** Root move scoring queries both game-altitude GIN trajectory standings (`laplace_chess_continuations` via `probe_game_altitude_standings`) and direct transition claim standings (`LP_SQL_CLAIMS_EACH` via `probe_root_transition_standings`) with side-to-move POV evaluation (`whiteToMove ? whiteRating : 3000.0 - whiteRating`), and pure `eval_scale=0.0` runs cleanly, while default `eval_scale=1.0` still uses classical `MAT[7]` PVS/alpha-beta leaf search when out of book rather than deep multi-ply Fréchet trajectory search.
+1. **`Laplace-Engine/src/chess/chess_search.c`:** Classical `MAT[7]` material tables and PSQT `evaluate()` have been completely removed; root and multi-ply leaf scoring run purely over game-altitude `[P0..Pn]` GIN trajectory standings (`probe_game_altitude_standings`), out-of-book 4D GiST `KNN4D` nomination (`probe_knn4d_trajectories`), unpacked 4D `entity.coord` sub-trajectory Fréchet/DTW (`TrajField`), Syzygy tablebases, and exact `chess.firmware` variant terminal laws.
 2. **Live Populated-DB Qualification (P5):** End-to-end qualification against populated PostgreSQL 18 (`llama.cpp` execution of exported checkpoints, multi-turn chat, real `workspace-code` OODA repair, `fastchess` Elo ladder, and browser walkthrough) must pass before any component is declared P5-qualified.
 
 ---
