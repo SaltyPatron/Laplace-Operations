@@ -292,7 +292,7 @@ def main():
                 'LAPLACE_API_LOG_DIR': state / 'logs', 'LAPLACE_DATA_PROTECTION_KEYS': state / 'keys',
                 'LAPLACE_BAO_APP_RUNTIME_RECORD': config['record'], 'LAPLACE_BAO_RUNTIME_CREDENTIALS': config['credentials'],
                 'LAPLACE_APP_RUNTIME_DB': runtime_db})
-            sync.assignments(api, {'LAPLACE_APP_DB': runtime_db, 'LAPLACE_OPS_LOG_DIR': state / 'logs',
+            sync.assignments(api, {'LAPLACE_APP_DB': runtime_db,
                 'LAPLACE_DATA_PROTECTION_KEYS': state / 'keys', 'LAPLACE_AGENTS_CONFIG': state / 'agents.json',
                 'LAPLACE_OUT': state / 'out'})
             sync.atomic(dropin, f'[Service]\nUser={config["runtime_user"]}\nGroup={config["runtime_user"]}\nUMask=0077\n'

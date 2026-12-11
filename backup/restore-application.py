@@ -145,7 +145,7 @@ def main():
                                            lambda m: m.group(1) + 'Database=' + database, app_connection)
         # The rehearsal serves only on a fresh loopback port and never starts provider/bootstrap background work.
         child_env.update(LAPLACE_API_PORT=str(args.api_port), LAPLACE_SKIP_HOSTED_SERVICES='1',
-                         LAPLACE_OPS_LOG_DIR=str(scratch / 'logs'), LAPLACE_DATA_PROTECTION_KEYS=str(scratch / 'keys'),
+                         LAPLACE_DATA_PROTECTION_KEYS=str(scratch / 'keys'),
                          LAPLACE_INSTALL_PREFIX=str(args.prefix))
         pgpass_source = Path(child_env.get('PGPASSFILE') or Path(runtime.pw_dir) / '.pgpass')
         pgpass_lines = pgpass_source.read_text().splitlines()

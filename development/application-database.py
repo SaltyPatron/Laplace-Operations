@@ -68,7 +68,6 @@ def install(config, work):
     environment = dict(os.environ)
     environment['LAPLACE_APP_DB'] = (f"Host={config['admin_socket']};Port={config['port']};"
         f"Username={config['admin_role']};Database={database};Options=-c role={owner}")
-    environment['LAPLACE_OPS_LOG_DIR'] = str(work / 'logs')
     migration = subprocess.run(['dotnet', config['migrator'], 'app-up'], env=environment,
                                capture_output=True, text=True, timeout=120)
     (work / 'migration.log').write_text(migration.stdout + migration.stderr)

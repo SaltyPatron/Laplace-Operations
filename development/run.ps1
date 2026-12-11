@@ -83,7 +83,6 @@ $env:LAPLACE_AUTH_MODE = 'identity'
 $env:LAPLACE_BILLING_STORE = 'postgres'
 $env:LAPLACE_API_PORT = [string]$apiPort
 $env:LAPLACE_PUBLIC_BASE_URL = "http://localhost:$apiPort"
-$env:LAPLACE_OPS_LOG_DIR = Join-Path $work 'logs'
 $env:LAPLACE_DATA_PROTECTION_KEYS = Initialize-DevelopmentKeyRing
 Remove-Item Env:LAPLACE_AUTH_DEV_PRINCIPAL,Env:LAPLACE_API_KEY -ErrorAction SilentlyContinue
 $receipt = [ordered]@{ source=$SourcePath; revision=(& git -C $SourcePath rev-parse HEAD); dirty_source=[bool]@(& git -C $SourcePath status --porcelain --untracked-files=no);

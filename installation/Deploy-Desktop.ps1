@@ -69,10 +69,12 @@ $mono=@($selected | Where-Object {$_ -notin @('modular','modular-web')} | Sort-O
 $modular=if($selected.Contains('modular')){Get-DesktopClientDeclaration $ModularInstallation}else{$null}
 $scope=if($modular){if($mono.Count){'all'}else{'modular'}}else{'monorepo'}
 $steps=@()
+$hostOperator="installation/$($env:COMPUTERNAME.ToLowerInvariant())-operator.json"
+$opsEnv=@('Laplace-Operations:laplace.env','Laplace-Operations:laplace.env.ps1')
 if($selected.Contains('postgres')){
-    $steps+=@{name='Apply and verify PostgreSQL tuning';script="$operations/tune-pg.ps1";arguments=@();inputs=@('Laplace-Operations')}
-    $steps+=@{name='Build and install Laplace PostgreSQL extension';script="$operations/build.ps1";arguments=@('install','-ExtensionOnly');inputs=@('Laplace-Native','Laplace-postgres','Laplace-Operations')}
-    $steps+=@{name='Reset PostgreSQL extension paths and rebind functions';script="$PSScriptRoot/Reset-PgExtensionPaths.ps1";arguments=@();inputs=@('Laplace-Native','Laplace-postgres','Laplace-Operations')}
+    $steps+=@{name='Apply and verify PostgreSQL tuning';script="$operations/tune-pg.ps1";arguments=@();inputs=$opsEnv+@('Laplace-Operations:tune-pg.ps1',"Laplace-Operations:$hostOperator",'Salty-Suite')}
+    $steps+=@{name='Build and install Laplace PostgreSQL extension';script="$operations/build.ps1";arguments=@('install','-ExtensionOnly');inputs=$opsEnv+@('Laplace-Native','Laplace-postgres','Laplace-Operations:build.ps1','Laplace-Operations:native-package.ps1','Laplace-Operations:toolchain')}
+    $steps+=@{name='Reset PostgreSQL extension paths and rebind functions';script="$PSScriptRoot/Reset-PgExtensionPaths.ps1";arguments=@();inputs=$opsEnv+@('Laplace-Native','Laplace-postgres','Laplace-Operations:installation/Reset-PgExtensionPaths.ps1',"Laplace-Operations:$hostOperator")}
 }
 if($mono.Count){
     if($Package){
@@ -80,21 +82,21 @@ if($mono.Count){
     }else{
         $arguments=@('-Publish','-ComponentSelection',($mono -join ','))
         if($Force){$arguments+='-Force'}
-        $steps+=@{name='Build selected components, compose and activate IIS';script="$source/deploy/windows/Build-IisPackage.ps1";arguments=$arguments;component_receipt=$true;inputs=@('Laplace','Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-Operations')}
+        $steps+=@{name='Build selected components, compose and activate IIS';script="$source/deploy/windows/Build-IisPackage.ps1";arguments=$arguments;component_receipt=$true;inputs=$opsEnv+@('Laplace:app','Laplace:db','Laplace:web','Laplace:deploy/windows','Laplace-Native','Laplace-postgres','Laplace-Engine')}
     }
 }
 if($selected.Contains('modular')){
     $arguments=@('-Installation',$ModularInstallation,'-ConfigureDatabase');if($Force){$arguments+='-Force'}
-    $steps+=@{name='Package modular Native, Engine and MCP; update installed client';script="$PSScriptRoot/install-windows-client.ps1";arguments=$arguments;inputs=@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations')}
+    $steps+=@{name='Package modular Native, Engine and MCP; update installed client';script="$PSScriptRoot/install-windows-client.ps1";arguments=$arguments;inputs=$opsEnv+@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:toolchain','Laplace-Operations:installation/install-windows-client.ps1','Laplace-Operations:installation/package-windows-client.py','Laplace-Operations:installation/install-client.py','Laplace-Operations:installation/storage.ps1','Laplace-Operations:installation/desktop-clients.ps1')}
 }
 if($selected.Contains('modular')){
     # deploy-client.py: laplace deploy --configure-server-cache, then the modular browser's read grants. A changed
     # extension recreates the database (no upgrade path), and a recreated database holds no grant for
     # laplace_modular_web until they are given again; Linux grants in the same step (deploy.sh modular-grants).
-    $steps+=@{name='Migrate the installed modular substrate, select server-local caches and grant its readers';command='py';arguments=@('-3',"$PSScriptRoot/deploy-client.py",'--configuration',$modular.operator_client.configuration,'--psql',(Join-Path $env:LAPLACE_PG_DIR 'bin/psql.exe'));inputs=@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations')}
+    $steps+=@{name='Migrate the installed modular substrate, select server-local caches and grant its readers';command='py';arguments=@('-3',"$PSScriptRoot/deploy-client.py",'--configuration',$modular.operator_client.configuration,'--psql',(Join-Path $env:LAPLACE_PG_DIR 'bin/psql.exe'));inputs=@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:installation/deploy-client.py','Laplace-Operations:installation/client.py','Laplace-Operations:installation/database.py')}
 }
 if($selected.Contains('uci')){
-    $steps+=@{name='Publish the desktop UCI connector and bind its engine to the selected local substrate';script="$PSScriptRoot/desktop-uci.ps1";arguments=@('-IisInstallation',$installation,'-Publish');inputs=@('Laplace','Laplace-Operations')}
+    $steps+=@{name='Publish the desktop UCI connector and bind its engine to the selected local substrate';script="$PSScriptRoot/desktop-uci.ps1";arguments=@('-IisInstallation',$installation,'-Publish');inputs=$opsEnv+@('Laplace:app','Laplace-UCI','Laplace-Operations:installation/desktop-uci.ps1','Laplace-Operations:installation/storage.ps1','Laplace-Operations:development')}
 }
 $steps+=@{name='Verify selected installed components';script="$PSScriptRoot/Verify-DesktopDatabases.ps1";arguments=@('-ModularInstallation',$ModularInstallation,'-Scope',$scope)}
 Write-Host 'Laplace desktop deployment' -ForegroundColor Cyan
@@ -111,20 +113,27 @@ if ($Plan) {
     exit 0
 }
 
-# A step's result is identified by the content of its inputs: the revision of every checkout it reads and any
-# uncommitted change in them, its arguments, and its own name. A step whose inputs are the ones of its last passing
-# run has nothing to produce, and is not run again (-Force runs every step). The installation's verification has no
-# declared inputs and always runs, so a skipped step's output is still checked.
+# A step's result is identified by the content of exactly what it reads: for each declared input, a whole
+# checkout ('Laplace-Native') or a path in one ('Laplace-Operations:tune-pg.ps1'), the committed tree of that
+# path, any uncommitted change under it, and any untracked file there; plus the step's arguments and name. A
+# change elsewhere in the same repository does not rerun the step. -Force runs every step. The installation's
+# verification has no declared inputs and always runs, so a skipped step's output is still checked.
 function Get-StepDigest($step) {
     $parts = [Collections.Generic.List[string]]::new()
     $parts.Add("step=$($step.name)"); $parts.Add("arguments=$($step.arguments -join "`u{1f}")")
-    foreach ($repo in $step.inputs) {
+    foreach ($declared in $step.inputs) {
+        $repo, $relative = $declared -split ':', 2
         $path = switch ($repo) { 'Laplace-Operations' { $operations } 'Laplace' { $source } default { Join-Path $env:LAPLACE_SRC $repo } }
         $git = @('-c',"safe.directory=$path",'-C',$path)
-        $head = (& git @git rev-parse HEAD 2>$null); if ($LASTEXITCODE) { return $null }
-        $parts.Add("$repo=$("$head".Trim())")
-        $diff = (& git @git diff HEAD --no-ext-diff --binary 2>$null) -join "`n"
-        if ($diff) { $parts.Add("$repo-uncommitted=$diff") }
+        $spec = if ($relative) { $relative } else { '.' }
+        $tree = (& git @git rev-parse "HEAD:$($relative)" 2>$null); if ($LASTEXITCODE) { return $null }
+        $parts.Add("$declared=$("$tree".Trim())")
+        $diff = (& git @git diff HEAD --no-ext-diff --binary -- $spec 2>$null) -join "`n"
+        if ($diff) { $parts.Add("$declared-uncommitted=$diff") }
+        foreach ($file in @(& git @git ls-files --others --exclude-standard -- $spec 2>$null)) {
+            $full = Join-Path $path $file
+            if (Test-Path -LiteralPath $full -PathType Leaf) { $parts.Add("$declared-untracked=$file=$((Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash)") }
+        }
     }
     $bytes = [Text.Encoding]::UTF8.GetBytes(($parts -join "`n"))
     return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()

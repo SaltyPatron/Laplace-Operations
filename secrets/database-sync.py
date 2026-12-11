@@ -66,10 +66,6 @@ def activate(user, prefix, base):
     verifier = prefix / "app/operations/scripts/verify-application-release.py"
     env = dict(os.environ)
     logs = prefix / 'app/logs'
-    for line in (prefix / 'app/laplace-api.env').read_text().splitlines():
-        key, sep, value = line.partition('=')
-        if sep and key == 'LAPLACE_OPS_LOG_DIR':
-            logs = Path(shlex.split(value)[0] if value.startswith(('"', "'")) else value.strip())
     # systemd supplies this to the API from its root-read EnvironmentFile. The
     # verifier runs as the API identity without access to deployment credentials.
     for line in (prefix / 'secrets/operator.env').read_text().splitlines():
