@@ -34,6 +34,9 @@ param(
     [string]$Check,
     [switch]$List,
     [switch]$Installed,
+    [ValidateSet('acquire','release','status','inspect','plan','ingest')][string]$CloudAction,
+    [ValidateRange(1,360)][int]$Minutes,
+    [ValidatePattern('^[a-f0-9]{32}$')][string]$Lease,
     [ValidateSet('status','verify')][string]$ClientOperation = 'status',
     [ValidateSet('status','clean')][string]$StorageOperation = 'status',
     [Alias('h')][switch]$Help,
@@ -47,6 +50,11 @@ if ($Help -or $Operation -in @('help','-h','--help','/?') -or ($RemainingArgs | 
     $Names = @(); $DataOperation = 'status'
     $takesNames = $Operation -in @('ingest','data','seed')                   # source or data-set names, given after the operation
     foreach ($token in $RemainingArgs) {
+        if ($Operation -eq 'cloud') {
+            if ($CloudAction) { throw 'Select one cloud action' }
+            $CloudAction=$token
+            continue
+        }
         if ($Operation -eq 'clients' -and $token -in @('status','verify')) { $ClientOperation=$token; continue }
         if ($Operation -eq 'storage' -and $token -in @('status','clean')) { $StorageOperation=$token; continue }
         if ($Operation -eq 'data' -and $token -in @('status','fetch','record')) { $DataOperation = $token; continue }
@@ -75,7 +83,7 @@ if ($Help -or $Operation -in @('help','-h','--help','/?') -or ($RemainingArgs | 
         }
     }
 }
-$validOperations = @('help','status','runs','run','start','stop','logs','configure-development','enroll-development','verify','deploy','components','clients','unify','storage','prepare','build','test','recovery','db','restart-iis','repair-postgres','ingest','seed','sources','data')
+$validOperations = @('help','status','runs','run','start','stop','logs','configure-development','enroll-development','verify','deploy','components','clients','unify','storage','prepare','build','test','recovery','db','restart-iis','repair-postgres','ingest','seed','sources','data','inventory','cloud')
 if ($Operation -notin $validOperations) {
     throw "Unknown operation '$Operation'. Valid operations: $($validOperations -join ', ')"
 }
@@ -84,6 +92,9 @@ if ($Operation -eq 'help') {
 Laplace Operator & Developer CLI (laplace-ops) — canonical database: 'laplace'
 
 EVERYDAY COMMANDS
+  laplace-ops inventory [-Json]       Inspect checkout references, workflows and acceptance coverage offline
+  laplace-ops cloud status | inspect | plan | ingest
+  laplace-ops cloud acquire [-Minutes 30] | release -Lease <id>
   laplace-ops unify                   Verify CLI, IIS, UCI, PostgreSQL, and live HTTPS all target 'laplace'
   laplace-ops sources [-Json]         List installed ingest sources, aliases, and file locations
   laplace-ops ingest [SOURCE...]      Ingest named sources (or all in recipes/order) into 'laplace'
@@ -116,6 +127,25 @@ ADVANCED / LOCAL DEVELOPMENT (http://localhost:5187 & https://dev.hartonomous.co
 '@ | Write-Host
     exit 0
 }
+if ($Operation -in 'inventory','cloud') {
+    $allowed=@('Operation','RemainingArgs')
+    if ($Operation -eq 'cloud') { $allowed+=@('CloudAction','Minutes','Lease') } else { $allowed+='Json' }
+    foreach ($option in $PSBoundParameters.Keys) {
+        if ($option -notin $allowed) { throw "$option is not valid for $Operation" }
+    }
+    if ($Operation -eq 'inventory') {
+        if ($RemainingArgs.Count) { throw 'inventory takes only -Json' }
+        $options=if ($Json) { '--json' }
+        & node "$PSScriptRoot/audit/operations.mjs" @options
+        exit $LASTEXITCODE
+    }
+    if (!$CloudAction -or $RemainingArgs.Count -gt 1) { throw 'Select one cloud action' }
+    $options=@{Action=$CloudAction}
+    foreach ($option in 'Minutes','Lease') { if ($PSBoundParameters.ContainsKey($option)) { $options[$option]=$PSBoundParameters[$option] } }
+    & "$PSScriptRoot/cloud/operator.ps1" @options
+    exit $LASTEXITCODE
+}
+if ($CloudAction -or $Minutes -or $Lease) { throw 'CloudAction, Minutes and Lease apply to cloud only' }
 $desktopOperations = @('prepare','build','test','run','start','stop','logs','configure-development','enroll-development','db','restart-iis','repair-postgres','clients','unify','storage','ingest','seed','sources','data')
 if (-not $PSBoundParameters.ContainsKey('Target')) {
     $Target = if ($Operation -in $desktopOperations) { 'desktop' } else { 'staging' }

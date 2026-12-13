@@ -11,8 +11,7 @@ import pwd
 import subprocess
 import sys
 import tempfile
-
-ROOT = Path(__file__).resolve().parents[1]
+from runtime_checkout import product_source
 
 
 def main():
@@ -48,7 +47,7 @@ def main():
                       'schema_owner': 'fixture_owner', 'peer_user': user, 'lock': str(root / 'host.lock'),
                       'psql': str(args.pgbin / 'psql'), 'admin_socket': str(root), 'port': 35439, 'connection_limit': 2}
             for _ in range(2):
-                result = json.loads(run([sys.executable, str(ROOT / 'secrets/database-role.py')], input=json.dumps(config)))
+                result = json.loads(run([sys.executable, str(product_source('database-role.py'))], input=json.dumps(config)))
                 assert result['authentication'] == 'peer'
             peer = [v if v != 'fixture_owner' else 'fixture_runtime' for v in sqlargs]
             assert run(peer, input='SELECT current_user; SELECT count(*) FROM substrate.facts;') == 'fixture_runtime\n1'

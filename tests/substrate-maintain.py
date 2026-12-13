@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from runtime_checkout import product_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -37,7 +38,7 @@ class WindowsDevelopment(unittest.TestCase):
 
 class RemoteRuntime(unittest.TestCase):
     def test_grants_maintain_on_substrate_schemas_only(self):
-        spec = importlib.util.spec_from_file_location('database_role', ROOT / 'secrets/database-role.py')
+        spec = importlib.util.spec_from_file_location('database_role', product_source('database-role.py'))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         with tempfile.TemporaryDirectory() as directory:

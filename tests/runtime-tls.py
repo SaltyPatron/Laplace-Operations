@@ -15,8 +15,7 @@ import socket
 import subprocess
 import tempfile
 import time
-
-ROOT = Path(__file__).resolve().parents[1]
+from runtime_checkout import product_source
 
 
 def load(name, path):
@@ -33,11 +32,11 @@ def main():
     args = parser.parse_args()
     if os.geteuid() == 0:
         raise ValueError('Run this disposable cluster test unprivileged')
-    tls = load('tls', ROOT / 'installation/runtime_tls.py')
-    sync = load('sync', ROOT / 'secrets/database-sync.py')
+    tls = load('tls', product_source('runtime_tls.py'))
+    sync = load('sync', product_source('database-sync.py'))
     atomic = sync.atomic
     sync.atomic = lambda path, text, mode, uid, gid: atomic(path, text, mode, os.geteuid(), os.getegid())
-    policy = json.loads((ROOT / 'installation/hart-server-runtime.json').read_text())['tls']
+    policy = json.loads(product_source('hart-server-runtime.json').read_text())['tls']
     with tempfile.TemporaryDirectory(prefix='laplace-tls-') as temporary:
         root = Path(temporary)
         data = root / 'data'

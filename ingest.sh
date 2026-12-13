@@ -5,13 +5,50 @@
 #
 #   ./ingest.sh                                  every source in recipes/order
 #   ./ingest.sh open-english-wordnet verbnet     these sources, in the order given
+#   ./ingest.sh --installed [--plan] [SOURCE...]   use the deployed Engine and its release inputs
 #
-# One ingest per database at a time. What each step said is kept in $LAPLACE_WORK/logs/ingest-runs.
+# One ingest per database at a time. Only the profiling path writes measurement artifacts.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/laplace.env"
 . "$here/operation-lock.sh"
 laplace_host_lock shared
+
+installed=0
+if [ "${1:-}" = --installed ]; then
+  shift; installed=1
+  prefix=${LAPLACE_INSTALL_PREFIX:-/opt/laplace}
+  share=$prefix/share/laplace
+  export PATH="$prefix/bin:$PATH" LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export LAPLACE_TIER0="$share/tier0.bin" LAPLACE_FLAGS="$share/tier0.flags" LAPLACE_HIGHWAY="$share/highway.bin"
+  export LAPLACE_CHESS="$share/tier0.chess" LAPLACE_GRAMMARS="$prefix/lib/grammars"
+  export LAPLACE_MANIFEST="$share/manifest" LAPLACE_FIRMWARE="$share/firmware/program.firmware" LAPLACE_RECIPES="$share/recipes"
+  [ -x "$prefix/bin/laplace" ] && [ -d "$LAPLACE_RECIPES" ] || { echo 'Installed Engine or recipes missing' >&2; exit 1; }
+  plan=0
+  if [ "${1:-}" = --plan ]; then plan=1; shift; fi
+  if [ "$#" -eq 0 ]; then
+    [ -n "$LAPLACE_SOURCES" ] || { echo 'Name the installed sources or declare LAPLACE_SOURCES' >&2; exit 2; }
+    set -f
+    # shellcheck disable=SC2086
+    set -- $LAPLACE_SOURCES
+    set +f
+  fi
+  [ "$#" -gt 0 ] || exit 2
+  for source in "$@"; do
+    case "$source" in ''|-*|*[!A-Za-z0-9_.-]*) echo 'Expected an installed source name' >&2; exit 2 ;; esac
+  done
+  identity=$(psql -XwAtq "$LAPLACE_CONNINFO" -v ON_ERROR_STOP=1 -c "SELECT current_database(),inet_server_addr() IS NULL,
+    current_setting('server_version_num')::int/10000,laplace_fingerprint(),laplace_highway_fingerprint()") || exit 1
+  tier0=$("$prefix/bin/laplace" text a | sed -n 's/^tier 0  *\([0-9a-f]\{64\}\)$/\1/p')
+  highway=$("$prefix/bin/laplace" highway --fingerprint | sed -n 's/^fingerprint  *\([0-9a-f]\{64\}\).*/\1/p')
+  [ "${#tier0}" = 64 ] && [ "${#highway}" = 64 ] && [ "$identity" = "laplace|t|18|$tier0|$highway" ] ||
+    { echo 'Installed admission requires matching local PostgreSQL 18 laplace and Engine artifacts' >&2; exit 1; }
+  echo "Installed Engine $(sha256sum "$prefix/bin/laplace") on $(hostname -s) $identity"
+  if [ "$plan" = 1 ]; then
+    echo 'PLAN ONLY. The installed Engine is checking source files. No data is being admitted.'
+    exec "$prefix/bin/laplace" ingest --plan "$@"
+  fi
+fi
 
 # one ingest per database at a time, whoever runs it (the operator, an agent): the second says so and leaves
 db=$(echo "$LAPLACE_CONNINFO" | sed -n 's/.*dbname=\([^ ]*\).*/\1/p'); [ -w "$LAPLACE_LOCKS" ] || LAPLACE_LOCKS=$LAPLACE_WORK   # before setup.sh: this user's own
@@ -23,13 +60,15 @@ if [ -e "$lock" ] && [ ! -w "$lock" ]; then                                    #
 exec 9>>"$lock"
 flock -n 9 || { echo "an ingest of $db is already running (pid $(cat "$lock.pid" 2>/dev/null)): this one leaves"; exit 3; }
 echo $$ > "$lock.pid"
-log=$LAPLACE_WORK/logs/ingest-runs/$(date -u +%Y%m%dT%H%M%SZ); mkdir -p "$log"
-step(){ name=$1; shift; echo; echo "=== $name   $(date -u +%H:%M:%S)"
-        { "$@" 2>&1; echo $? > "$log/$name.exit"; } | grep --line-buffered -v "^OMP: " | tee "$log/$name.log"
-        [ "$(cat "$log/$name.exit" 2>/dev/null)" = 0 ] || { echo "=== $name did not finish; what it said is in $log/$name.log"; exit 1; }; }
-
-command -v laplace >/dev/null || { echo "no laplace program on the path: deploy.sh builds it"; exit 1; }
-[ -s "$LAPLACE_TIER0" ] && [ -s "$LAPLACE_HIGHWAY" ] || { echo "no perf-caches at $LAPLACE_TIER0: prepare or install them separately (README.md)"; exit 1; }
+. "$here/operation-events.sh"
+laplace_operation_start ingest
+if [ "$installed" = 1 ]; then
+  laplace_step ingest "$prefix/bin/laplace" ingest "$@"
+  laplace_step status "$prefix/bin/laplace" status
+  exit 0
+fi
+log=$LAPLACE_WORK/logs/ingest-runs/$laplace_operation_id
+mkdir -p "$log"
 
 # What the log is made of while the ingest runs, by table and index: each minute, the minute before is read from the
 # log while it still holds it (pg_walinspect: a checkpoint recycles what is older), and the totals are added up when
@@ -58,7 +97,7 @@ wal_read(){
 # sample of where the log's bytes go, by table and index, never a total.
 wal_sampler(){ while sleep 60; do from=$(cat "$log/wal.from"); to=$(sql "SELECT pg_current_wal_lsn()") || continue
                  wal_read "$from" "$(sql "SELECT LEAST('$to'::pg_lsn, '$from'::pg_lsn + 67108864)")"; echo "$to" > "$log/wal.from"; done; }
-wal_stop(){ [ -n "${sampler:-}" ] || return 0; kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null || true; sampler=""   # killed: its status is not the ingest's
+wal_stop(){ [ -n "${sampler:-}" ] || return 0; kill "$sampler" 2>/dev/null || true; wait "$sampler" 2>/dev/null || true; sampler=""   # killed: its status is not the ingest's
             from=$(cat "$log/wal.from"); wal_read "$from" "$(sql "SELECT LEAST(pg_current_wal_lsn(), '$from'::pg_lsn + 67108864)")"; }
 wal_summary(){ [ -s "$log/wal.tsv" ] || { echo "  no log was read"; return 0; }
   printf '  %-44s %-8s %12s %10s %10s\n' relation kind 'page images' 'images GB' 'data GB'
@@ -69,7 +108,7 @@ wal_summary(){ [ -s "$log/wal.tsv" ] || { echo "  no log was read"; return 0; }
 sql "CREATE EXTENSION IF NOT EXISTS pg_walinspect" || exit 1
 sql "SELECT pg_current_wal_lsn()" > "$log/wal.from"
 wal_sampler 8>&- 9>&- & sampler=$!                                  # 8>&- 9>&-: the lock is the ingest's, never held on by the sampler or its sleep
-trap wal_stop EXIT
+trap 'code=$?; wal_stop || echo "WAL cleanup failed" >&2; laplace_operation_finish "$code"' EXIT
 
 # Where the time goes, measured on the run itself. The engine: perf samples every thread of the ingest and of each
 # source's process (its children) 99 times a second for the whole run, as the user the runner is, so nothing attaches
@@ -85,11 +124,11 @@ statements_summary(){ sql "SELECT calls, round(total_exec_time / 1000) AS s, rou
 sql "SELECT pg_stat_statements_reset()" >/dev/null || echo "  pg_stat_statements was not emptied: the statements report counts from before this run" >&2
 
 # shellcheck disable=SC2086
-step ingest     prof laplace ingest ${*:-$LAPLACE_SOURCES}                     # the sources named, or every source in order
+laplace_step ingest     prof laplace ingest ${*:-$LAPLACE_SOURCES}                     # the sources named, or every source in order
 wal_stop
-step wal        wal_summary
-step profile    perf_summary
-step statements statements_summary
-step status     laplace status
-step bench      laplace bench
+laplace_step wal        wal_summary
+laplace_step profile    perf_summary
+laplace_step statements statements_summary
+laplace_step status     laplace status
+laplace_step bench      laplace bench
 echo; echo "=== done   $(date -u +%H:%M:%S)   $log"

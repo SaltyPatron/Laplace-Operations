@@ -770,6 +770,8 @@ TIMER
 }
 
 database-client(){ part 'OpenBao substrate credentials'
+  local sync_source
+  sync_source=$(python3 "$here/installation/runtime.py" --print-database-sync) || return 1
   local host=${LAPLACE_BAO_DATABASE_HOST:-$(hostname -s)}
   local credentials=${LAPLACE_BAO_RUNTIME_CREDENTIALS:-${LAPLACE_BAO_CREDENTIALS:-/etc/laplace/approle.json}}
   local address=${BAO_ADDR:-https://openbao.hartonomous.com}
@@ -785,7 +787,7 @@ database-client(){ part 'OpenBao substrate credentials'
     args+=(--application-record "$LAPLACE_BAO_APP_RUNTIME_RECORD" --restart-on-change
       --verification-base "${LAPLACE_API_VERIFICATION_URL:-${LAPLACE_PUBLIC_BASE_URL:?API verification origin is required}}")
   fi
-  python3 "$here/secrets/database-sync.py" "${args[@]}"
+  python3 "$sync_source" "${args[@]}"
   # Credential verification precedes retirement of the previous refresh owner.
   if [[ $(systemctl show laplace-knowledge-refresh.timer -p LoadState --value) == loaded ]]; then
     systemctl disable --now laplace-knowledge-refresh.timer
@@ -794,7 +796,7 @@ database-client(){ part 'OpenBao substrate credentials'
   install -d -m 755 /usr/local/libexec
   install -m 755 "$here/operation-lock.sh" /usr/local/libexec/laplace-operation-lock.sh
   install -m 755 "$here/network/tailscale-dns.sh" /usr/local/libexec/laplace-tailscale-dns
-  install -m 755 "$here/secrets/database-sync.py" /usr/local/libexec/laplace-database-sync.py
+  install -m 755 "$sync_source" /usr/local/libexec/laplace-database-sync.py
   {
     printf '#!/bin/bash\nset -euo pipefail\n/usr/local/libexec/laplace-tailscale-dns --apply >/dev/null\n. /usr/local/libexec/laplace-operation-lock.sh\nLAPLACE_HOST_LOCK_WAIT_SECONDS=${LAPLACE_HOST_LOCK_WAIT_SECONDS:-wait} LAPLACE_HOST_LOCK=%q laplace_host_lock exclusive\nexport LAPLACE_HOST_LOCK_FD=8\nexec python3 /usr/local/libexec/laplace-database-sync.py ' "${LAPLACE_HOST_LOCK:-/run/lock/laplace/host-resource.lock}"
     printf '%q ' "${args[@]}"

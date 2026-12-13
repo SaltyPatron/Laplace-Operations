@@ -7,8 +7,9 @@
   The builds run in the developer shell (LAPLACE_DEVSHELL) under the floating-point contract (toolchain\laplace.cmake,
   LAPLACE_MATH). A build tree keeps the flags it was configured with, so one made under another contract is made fresh.
 #>
-param([string]$Step = '', [switch]$ExtensionOnly)
+param([string]$Step = '', [switch]$ExtensionOnly, [switch]$EngineOnly)
 $ErrorActionPreference = 'Stop'
+if ($EngineOnly -and ($ExtensionOnly -or $Step)) { throw 'EngineOnly builds the Engine and its Native dependencies.' }
 . "$PSScriptRoot\laplace.env.ps1"
 # the developer shell, unless it is already loaded: icx alone on the PATH is not it (laplace.env.ps1 puts oneAPI's bin
 # there for the engine's run-time DLLs); the MSVC environment (vcvars sets VSCMD_VER) is what a link needs
@@ -22,7 +23,7 @@ $nativePrefix = & "$PSScriptRoot\native-package.ps1" (Join-Path $env:LAPLACE_SRC
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $nativeConfig = Join-Path $nativePrefix 'lib\cmake\LaplaceNative'
 
-$reposToBuild = if ($ExtensionOnly) { @('Laplace-postgres') } else { @('Laplace-postgres', 'Laplace-Engine') }
+$reposToBuild = if ($EngineOnly) { @('Laplace-Engine') } elseif ($ExtensionOnly) { @('Laplace-postgres') } else { @('Laplace-postgres', 'Laplace-Engine') }
 foreach ($r in $reposToBuild) {
     $b = Join-Path (Join-Path $env:LAPLACE_BUILD $r) 'icx-release'; $mark = Join-Path $b '.contract'
     if ((Test-Path $b) -and -not ((Test-Path $mark) -and (Get-Content $mark -Raw) -eq $contract)) {

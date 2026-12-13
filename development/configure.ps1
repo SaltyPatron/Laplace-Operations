@@ -6,9 +6,14 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../secrets/process.ps1"
 . "$PSScriptRoot/credentials.ps1"
 $config = Read-DevelopmentConfig $Installation
+$windowsAuth = $config.PSObject.Properties['authentication'] -and $config.authentication -eq 'sspi'
+if (-not $windowsAuth) {
+    . "$PSScriptRoot/../installation/runtime-source.ps1"
+    $roleSource = Get-LaplaceRuntimeSource -Name database-role.py
+}
 $keyRing=Initialize-DevelopmentKeyRing
 Write-Host "Persistent browser key ring: $keyRing"
-if($config.PSObject.Properties['authentication'] -and $config.authentication -eq 'sspi'){
+if($windowsAuth){
     & "$PSScriptRoot/configure-windows.ps1" -Installation $Installation
     return
 }
@@ -35,7 +40,7 @@ foreach ($pair in @(@($substrate,$config.substrate_database,$config.substrate_ro
 }
 $common = @{ client_address=$config.client_address; psql=$config.psql; admin_socket=$config.admin_socket;
     admin_role=$config.admin_role; lock=$config.host_lock; port=$config.port }
-Remote "$PSScriptRoot/../secrets/database-role.py" ($common + @{database=$substrate.database; role=$substrate.role; password=$substrate.password})
+Remote $roleSource ($common + @{database=$substrate.database; role=$substrate.role; password=$substrate.password})
 Remote "$PSScriptRoot/application-database.py" ($common + @{database=$application.database; role=$application.role; password=$application.password;
     owner=$config.application_owner; work=$config.remote_work; migrator=$config.migrator})
 $null = Record 'laplace-api' @{operator_token=(Password)}

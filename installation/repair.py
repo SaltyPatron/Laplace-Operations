@@ -208,7 +208,11 @@ def preflight(config):
         checked(['systemctl', 'is-active', '--quiet', service], timeout=10)
     for tool in ('psql', 'pg_restore'):
         checked([str(Path(machine['LAPLACE_PG_DIR']) / 'bin' / tool), '--version'], timeout=10)
-    return machine_text(Path(config['machine_file']), machine)
+    machine_file = Path(config['machine_file'])
+    proposed = machine_text(machine_file, machine)
+    runtime = load_module('product_runtime', ROOT / 'installation/runtime.py')
+    source = runtime.runtime_file('database-sync.py', runtime.selection(machine_file, machine))
+    return proposed, source
 
 
 def restore_landing(config):
@@ -302,14 +306,14 @@ def main():
     if args.archive_rotated_log:
         print(json.dumps(archive_rotated_log(config, args.archive_rotated_log, args.archive_directory, args.check)))
         return
-    proposed = preflight(config)
+    _, source = preflight(config)
     if args.check:
         print(json.dumps({'preflight': 'passed', 'host': config['host'], 'installation': str(declaration),
+                          'database_sync': str(source),
                           'privileged_installation': 'not run', 'backup_restore': 'not run'}))
         return
     if os.geteuid() != 0:
         parser.error('Use sudo ./setup.sh repair for installation; --check needs no sudo')
-    sync = load_module('substrate_sync', ROOT / 'secrets/database-sync.py')
     machine = Path(config['machine_file'])
     receipt_dir = Path(config['receipt_directory'])
     receipt_dir.mkdir(parents=True, exist_ok=True, mode=0o755)
@@ -323,7 +327,10 @@ def main():
         with open(Path(config['machine']['LAPLACE_LOCKS']) / 'host-resource.lock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             # Recheck after acquiring the same host lock used by deployment and ingestion.
-            proposed = preflight(config)
+            proposed, source = preflight(config)
+            sync = load_module('substrate_sync', source)
+            result['database_sync'] = str(source)
+            result['database_sync_sha256'] = digest(source)
             result['modular_listener_credential'] = converge_modular_listener()
             machine.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
             with sync.configuration_transaction([machine], lambda: None):

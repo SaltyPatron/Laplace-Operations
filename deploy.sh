@@ -9,7 +9,7 @@
 #   ./deploy.sh as-is                                from the checkouts as they are, not brought to their upstream (after drop, with it)
 #
 # What it needs first: PostgreSQL 18 with PostGIS running, a role that may create databases and extensions, and the
-# prepared perf-cache artifacts (README.md). What each step said is kept in $LAPLACE_WORK/logs/deploy.
+# prepared perf-cache artifacts (README.md).
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/laplace.env"
@@ -53,6 +53,8 @@ echo $$ > "$lock.pid"
 # never under an ingest: it rebuilds the program the ingest runs and changes the schema it writes into
 ingest=$LAPLACE_LOCKS/ingest-${db:-default}.lock
 if [ -e "$ingest" ] && ! flock -n "$ingest" true 2>/dev/null; then echo "an ingest of $db is running (pid $(cat "$ingest.pid" 2>/dev/null)): this deployment leaves: run it again when the ingest is done"; exit 3; fi
+. "$here/operation-events.sh"
+laplace_operation_start deploy
 # Refuse missing artifacts before changing the database, including an explicit drop.
 if [ -n "${LAPLACE_PREPARED_INPUTS:-}" ]; then
   GITHUB_ENV=/dev/null python3 "$LAPLACE_SRC/Laplace-Native/scripts/ci-inputs.py" verify "$LAPLACE_PREPARED_INPUTS"
@@ -68,11 +70,6 @@ if [ "${1:-}" = drop ]; then
   psql -X "$(echo "$LAPLACE_CONNINFO" | sed 's/dbname=[^ ]*/dbname=postgres/')" -v ON_ERROR_STOP=1 -qc "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)" || exit 1
   echo "=== $db dropped: it is made again below"
 fi
-log=$LAPLACE_WORK/logs/deploy/$(date -u +%Y%m%dT%H%M%SZ); mkdir -p "$log"
-step(){ name=$1; shift; echo; echo "=== $name   $(date -u +%H:%M:%S)"
-        { "$@" 2>&1; echo $? > "$log/$name.exit"; } | grep --line-buffered -v "^OMP: " | tee "$log/$name.log"
-        [ "$(cat "$log/$name.exit" 2>/dev/null)" = 0 ] || { echo "=== $name did not finish; what it said is in $log/$name.log"; exit 1; }; }
-
 install_prepared_inputs() (
   prepared=$1
   flags=${LAPLACE_FLAGS:-${LAPLACE_TIER0%.bin}.flags}
@@ -95,8 +92,8 @@ install_prepared_inputs() (
   done
 )
 
-step tune-pg    bash "$here/tune-pg.sh"                          # the server's settings: apply, reload, check. a drift fails the deploy
-step build      "$here/build.sh" install
+laplace_step tune-pg    bash "$here/tune-pg.sh"                          # the server's settings: apply, reload, check. a drift fails the deploy
+laplace_step build      "$here/build.sh" install
 
 # build.sh install placed Laplace-postgres in $LAPLACE_PG_DIR ($system/$libdir).
 # Clear any per-database override (such as an older monorepo prefix) that would shadow it,
@@ -104,7 +101,14 @@ step build      "$here/build.sh" install
 reset_extension_paths() {
   [ -n "$db" ] || return 0
   mod=$(sed -n "s/^module_pathname *= *'\([^']*\)'.*/\1/p" "$LAPLACE_PG_DIR/share/extension/laplace.control" 2>/dev/null | head -1)
-  if [ -n "$mod" ] && psql -X "$(echo "$LAPLACE_CONNINFO" | sed 's/dbname=[^ ]*/dbname=postgres/')" -Atc "SELECT 1 FROM pg_database WHERE datname = '$db'" | grep -qx 1; then
+  present=
+  if [ -n "$mod" ]; then
+    present=$(psql -X "$(echo "$LAPLACE_CONNINFO" | sed 's/dbname=[^ ]*/dbname=postgres/')" -v ON_ERROR_STOP=1 -v db="$db" -Atq <<'SQL'
+SELECT 1 FROM pg_database WHERE datname = :'db';
+SQL
+    )
+  fi
+  if [ "$present" = 1 ]; then
     # Rebind existing C functions to the newly installed $libdir module BEFORE resetting
     # dynamic_library_path, so old type input functions (e.g. blake3_in in /opt/laplace/...)
     # stay resolvable while laplace_restore_function_bindings() rewrites pg_proc.
@@ -124,48 +128,48 @@ SELECT format('ALTER DATABASE %I RESET extension_control_path', datname) FROM pg
 SELECT format('ALTER DATABASE %I RESET dynamic_library_path', datname) FROM pg_database WHERE datname = :'db' \gexec
 SQL
 }
-step pg-paths   reset_extension_paths
+laplace_step pg-paths   reset_extension_paths
 
 # Generation is owned by Native verification. Delivery installs that verified closure
 # after building the readers, keeping the declared permanent paths used by services.
 if [ -n "${LAPLACE_PREPARED_INPUTS:-}" ]; then
   flags=${LAPLACE_FLAGS:-${LAPLACE_TIER0%.bin}.flags}
-  step prepared-tier0 env LAPLACE_TIER0="$LAPLACE_PREPARED_INPUTS/tier0.bin" LAPLACE_FLAGS="$LAPLACE_PREPARED_INPUTS/tier0.flags" LAPLACE_HIGHWAY="$LAPLACE_PREPARED_INPUTS/tier0.highway" laplace text a
-  step prepared-highway env LAPLACE_TIER0="$LAPLACE_PREPARED_INPUTS/tier0.bin" LAPLACE_FLAGS="$LAPLACE_PREPARED_INPUTS/tier0.flags" LAPLACE_HIGHWAY="$LAPLACE_PREPARED_INPUTS/tier0.highway" laplace highway --fingerprint
+  laplace_step prepared-tier0 env LAPLACE_TIER0="$LAPLACE_PREPARED_INPUTS/tier0.bin" LAPLACE_FLAGS="$LAPLACE_PREPARED_INPUTS/tier0.flags" LAPLACE_HIGHWAY="$LAPLACE_PREPARED_INPUTS/tier0.highway" laplace text a
+  laplace_step prepared-highway env LAPLACE_TIER0="$LAPLACE_PREPARED_INPUTS/tier0.bin" LAPLACE_FLAGS="$LAPLACE_PREPARED_INPUTS/tier0.flags" LAPLACE_HIGHWAY="$LAPLACE_PREPARED_INPUTS/tier0.highway" laplace highway --fingerprint
   install_prepared_inputs "$LAPLACE_PREPARED_INPUTS"
 fi
 # Every deployment: build_grammars.sh reuses each grammar whose inputs and binary match its stamp, and rebuilds a changed
 # one (it was built only into an empty directory, so a grammar change never reached the host).
-step grammars "$LAPLACE_SRC/Laplace-Engine/tools/build_grammars.sh" "$LAPLACE_GRAMMAR_SRC" "$LAPLACE_GRAMMARS"   # compiled grammar dependencies; no resource admission
-step highway-fingerprint laplace highway --fingerprint
+laplace_step grammars "$LAPLACE_SRC/Laplace-Engine/tools/build_grammars.sh" "$LAPLACE_GRAMMAR_SRC" "$LAPLACE_GRAMMARS"   # compiled grammar dependencies; no resource admission
+laplace_step highway-fingerprint laplace highway --fingerprint
 modular_manifest=$(python3 "$here/installation/modular.py" select --database "$db")
 if [ -n "$modular_manifest" ]; then
   # The modular installer binds PostgreSQL to its immutable release and rolls
   # that selection back with failed activation. A build must not replace those
   # server paths with its temporary prepared-input locations.
-  step deploy   laplace deploy --prepare
+  laplace_step deploy   laplace deploy --prepare
 else
-  step deploy   laplace deploy --configure-server-cache
+  laplace_step deploy   laplace deploy --configure-server-cache
 fi
 if [ -n "$modular_manifest" ]; then
-  step modular-grants python3 -c 'import importlib.util,sys; from pathlib import Path; spec=importlib.util.spec_from_file_location("m",Path(sys.argv[1])/"installation/modular.py"); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); cfg=m.installed_configuration(m.config_load(sys.argv[2])); m.sql(cfg,m.grants(cfg))' "$here" "$modular_manifest"
+  laplace_step modular-grants python3 -c 'import importlib.util,sys; from pathlib import Path; spec=importlib.util.spec_from_file_location("m",Path(sys.argv[1])/"installation/modular.py"); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); cfg=m.installed_configuration(m.config_load(sys.argv[2])); m.sql(cfg,m.grants(cfg))' "$here" "$modular_manifest"
 fi
 sub_schema=
-for cand in /opt/laplace/app/migrations/db/schema "$LAPLACE_SRC/Laplace/db/schema"; do
+for cand in "${LAPLACE_INSTALL_PREFIX:-/opt/laplace}/app/migrations/db/schema" "$LAPLACE_SRC/Laplace/db/schema"; do
   if [ -f "$cand/10_substrate.sql" ] && [ -f "$cand/20_substrate_grants.sql" ]; then
     sub_schema=$cand
     break
   fi
 done
 if [ -n "$sub_schema" ]; then
-  step substrate-schema psql -X "$LAPLACE_CONNINFO" -v ON_ERROR_STOP=1 -qf "$sub_schema/10_substrate.sql"
-  step substrate-grants psql -X "$LAPLACE_CONNINFO" -v ON_ERROR_STOP=1 -qf "$sub_schema/20_substrate_grants.sql"
+  laplace_step substrate-schema psql -X "$LAPLACE_CONNINFO" -v ON_ERROR_STOP=1 -qf "$sub_schema/10_substrate.sql"
+  laplace_step substrate-grants psql -X "$LAPLACE_CONNINFO" -v ON_ERROR_STOP=1 -qf "$sub_schema/20_substrate_grants.sql"
 fi
 if [ -n "$modular_manifest" ]; then
   echo 'Database infrastructure prepared; modular activation and compatibility readback are required next.'
 else
-  step status laplace status
+  laplace_step status laplace status
 fi
 ss -ltn 2>/dev/null | grep -q "0.0.0.0:5432\|\*:5432" || echo "
 The server listens on localhost only: sudo ./setup.sh declares the machine, this among it (the one step that needs root)."
-echo; echo "=== done   $(date -u +%H:%M:%S)   $log"
+echo; echo "=== done   $(date -u +%H:%M:%S)   $laplace_operation_id"

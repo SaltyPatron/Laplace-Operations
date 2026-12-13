@@ -37,7 +37,7 @@ $pointer = @"
 Laplace agent rules are loaded globally from each tool's user instruction file. If they are not in your context, read ``$canonical`` before doing anything else.
 
 - Deep byte-level reference: skill ``laplace-invention`` (``$(Join-Path $agents 'skills\laplace-invention\SKILL.md')``).
-- Documentation: ``$(Join-Path $LaplaceRoot 'Laplace-Wiki\README.md')``. Code search: MCP server ``laplace-code``.
+- Start at ``$(Join-Path $LaplaceRoot 'Laplace-Wiki\README.md')``. Check the relevant design decisions against the owning repositories. For the current MCP interface see ``Laplace-Wiki/Reference/Laplace-MCP.md``.
 - Edit the canonical files in ``Laplace-Operations/agents/``, then run ``agents/sync.ps1``. Never edit the deployed copies.
 "@
 

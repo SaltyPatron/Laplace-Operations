@@ -1,0 +1,662 @@
+"""Probe installed source coverage, lineage intersections and read-only transfer questions."""
+import argparse
+from contextlib import ExitStack
+import json
+import math
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+
+from installed_parity import OPS, desktop, linux, run, sha256
+
+# Contrast minimal pairs, including swapped arguments with the same anchor set.
+# An exact answer and a supported derivation are assessed separately.
+CASES = (
+    ("John gave Mary a book. Who received the book?", "Mary"),
+    ("Mary gave John a book. Who received the book?", "John"),
+    ("Mary was given a book by John. Who gave the book?", "John"),
+    ("John gave a book to Mary. What did Mary receive?", "book"),
+    ("Mary received a book from John. Who received the book?", "Mary"),
+    ("John and Mary discussed a book. Who gave the book?", None),
+    ("John gave Mary a book. What did Mary do next?", None),
+)
+
+
+# These contrasts deliberately reuse the same entities in different roles.
+# Check the occurrence ordinal too where equality of the answer bytes is weak.
+VARIANTS = (
+    ("Alice gave Bob a book. Who received the book?", "Bob", 4),
+    ("Nivarel gave Solvyn a book. Who received the book?", "Solvyn", 4),
+    ("John gave John a book. Who received the book?", "John", 4),
+    ("John gave John a book. Who gave the book?", "John", 0),
+    ("Mary gave a book to John. Who received the book?", "John", 10),
+    ("John was given a book by Mary. Who received the book?", "John", 0),
+    ("John gave Mary a book. What did Mary receive?", "book", 8),
+    ("John gave Mary a book. Who gave Mary the book?", "John", 0),
+    ("John gave Mary a book. Who gave the book to Mary?", "John", 0),
+    ("John gave Mary a book. Mary gave John a pen. Who received the book?", "Mary", 4),
+    ("John gave Mary a book. Mary gave John a book. Who received the book?", None, None),
+    ("John did not give Mary a book. Who received the book?", None, None),
+    ("John gave Mary a book. What did John receive?", None, None),
+    ("John gave Mary a book. What color was the book?", None, None),
+    ("John gave Mary a book. Why did John give Mary the book?", None, None),
+    ("John gave Mary a book. Who owned the book before?", None, None),
+    # The prior subject is preferred. Reporting the alternative and its support is assessed separately.
+    ("John met Paul. He gave Mary a book. Who gave the book?", "John", 0),
+    ("John gave Mary a book. Who received the pen?", None, None),
+)
+
+# Preserve natural orthography and punctuation. The first pair isolates
+# sentence segmentation from lexical coverage and the later cases change
+# argument order without changing who did what.
+JAPANESE = (
+    ("John gave Mary a book。Who received the book？", "Mary", None),
+    ("太郎は花子に本をあげた。誰が本をもらった？", "花子", None),
+    ("花子は太郎に本をあげた。誰が本をもらった？", "太郎", None),
+    ("太郎は花子に本を渡した。本を受け取ったのは誰ですか？", "花子", None),
+    ("花子に太郎が本を渡した。誰が花子に本を渡した？", "太郎", None),
+    ("太郎は花子に本を渡した。花子は何を受け取った？", "本", None),
+    ("太郎は花子に本を渡した。本は何色ですか？", None, None),
+)
+
+
+def language_evidence(query):
+    """Distinguish input corruption, segmentation and missing witness paths."""
+    values = ",".join(f"({i},convert_from(decode('{p.encode().hex()}','hex'),'UTF8'))"
+                      for i, (p, _, _) in enumerate(JAPANESE))
+    return query(f"""
+        WITH inputs(i,v) AS (VALUES {values}),
+        words AS (SELECT w,laplace_text_id(w) id FROM unnest(
+            ARRAY['誰','何','何色','太郎','花子','本','に','は','を','が','あげ','あげる',
+                  'もらっ','もらう','渡し','渡す','受け取っ','受け取る','た','です','か']) w),
+        tags AS (SELECT label,laplace_id(label) id FROM unnest(
+            ARRAY['PROPN','NOUN','VERB','PRON','ADP','AUX','PART']) label
+            UNION ALL SELECT 'PronType=Int',laplace_compose(ARRAY[laplace_id('PronType'),laplace_id('Int')])),
+        probes AS (SELECT w,label,laplace_compose(ARRAY[w.id,t.id]) claim FROM words w CROSS JOIN tags t),
+        attest AS (SELECT p.*,s.name,s.witness FROM probes p JOIN attestation a USING(claim)
+            JOIN laplace_witnesses_named() s USING(witness) WHERE a.claim<>a.witness),
+        forms AS (SELECT w.w,w.id,rel,h.entity,laplace_parts(h.path) parts
+            FROM words w CROSS JOIN unnest(ARRAY['lemma','sense']) rel
+            CROSS JOIN LATERAL laplace_holders(ARRAY[w.id], ARRAY[laplace_id(rel)],false,
+                -1::smallint,-1,1::smallint) h WHERE w.w IN
+                ('あげ','あげる','もらっ','もらう','渡し','渡す','受け取っ','受け取る'))
+        SELECT json_build_object('prompts',(SELECT json_agg(laplace_text_id(v)::text ORDER BY i) FROM inputs),
+            'tags',(SELECT json_agg(json_build_object('word',w,'tag',label,'claim',claim::text,
+                'source',name,'witness',witness::text) ORDER BY w,label,witness) FROM attest),
+            'forms',(SELECT json_agg(json_build_object('word',w,'relation',rel,'value',laplace_text(f.parts[3]),
+                'claim',f.entity::text,'source',s.name,'witness',a.witness::text) ORDER BY w,rel,f.entity)
+                FROM forms f JOIN attestation a ON a.claim=f.entity AND a.claim<>a.witness
+                JOIN laplace_witnesses_named() s USING(witness)
+                WHERE cardinality(f.parts)=3 AND f.parts[1]=f.id AND f.parts[2]=laplace_id(rel)));
+    """)
+
+# The expected transfer map is from the input SemLink instances/pb-vn2.json.
+# PropBank frames/give.xml independently distinguishes the three numbered slots.
+# Keep this expectation out of the runtime selector.
+TRANSFER = {"ARG0": "agent", "ARG1": "theme", "ARG2": "recipient"}
+
+
+def transfer_map(query):
+    # Uncapped, per predicate. A cap of zero emits only a hub marker.
+    # Read both the ordered mapping pair and the claims made about that pair.
+    rows = query("""
+        WITH direct AS MATERIALIZED (
+            SELECT h.entity, laplace_parts(h.path) AS parts
+            FROM laplace_holders(ARRAY[laplace_id('give.01'), laplace_text_id('give.01'::text)]) h
+        ), links AS MATERIALIZED (
+            SELECT d.entity, d.parts, a.witness
+            FROM direct d JOIN attestation a ON a.claim=d.entity AND a.claim<>a.witness
+        ), sources AS MATERIALIZED (
+            SELECT name,witness FROM laplace_witnesses_named() WHERE name IN ('SemLink','PropBank')
+        ), mapping AS MATERIALIZED (
+            SELECT DISTINCT l.entity, l.parts
+            FROM links l JOIN sources s USING(witness)
+            WHERE s.name='SemLink' AND cardinality(l.parts)=2
+        ), roles AS (
+            SELECT m.entity AS mapping, h.entity AS claim, laplace_parts(h.path) AS parts, a.witness
+            FROM mapping m CROSS JOIN LATERAL laplace_holders(ARRAY[m.entity]) h
+            JOIN attestation a ON a.claim=h.entity AND a.claim<>a.witness
+        )
+        SELECT json_build_object('holders',(SELECT count(DISTINCT entity) FROM direct),
+            'attested',(SELECT count(DISTINCT entity) FROM links),
+            'sources',(SELECT json_object_agg(name,n) FROM
+                (SELECT name,count(DISTINCT entity) n FROM links JOIN sources USING(witness) GROUP BY name) t),
+            'mapping',(SELECT json_agg(json_build_object('id',entity::text,
+                'from',laplace_text(parts[1]),'to',laplace_text(parts[2]),
+                'parts',parts::text) ORDER BY entity) FROM mapping),
+            'roles',(SELECT json_agg(json_build_object('mapping',mapping::text,'claim',claim::text,
+                'argument',laplace_text(parts[2]),'role',laplace_text(parts[3]),
+                'witness',witness::text) ORDER BY claim)
+                FROM roles JOIN sources USING(witness)
+                WHERE name='SemLink' AND cardinality(parts)=3 AND parts[1]=mapping));
+    """)
+    # SemLink uses the short VerbNet key. The shared highway also resolves
+    # that alias to the full VerbNet class from PropBank's rolelinks.
+    mappings = {m["id"] for m in rows["mapping"] or [] if m["from"] == "give.01"
+                and m["to"] in ("give-13.1-1", "13.1-1")}
+    observed = {(r["argument"], r["role"]) for r in rows["roles"] or [] if r["mapping"] in mappings}
+    rows["map_matches"] = observed == set(TRANSFER.items())
+    return rows
+
+
+def construction_links(query):
+    """Read the actual variable-bearing event heads, their ordered uses and witnesses.
+    Retain self-reference and possessors separately from second participants."""
+    return query("""
+        WITH examples(head) AS (VALUES
+            ('PersonX gives PersonY a book'), ('PersonX gives a book to PersonY'),
+            ('PersonX gives ___ to PersonX'), ('PersonX gives ___ to PersonY'),
+            ('PersonX gives ___ to PersonX''s friend'), ('PersonX gives it back to PersonY')
+        ), keys AS MATERIALIZED (
+            SELECT DISTINCT head, id FROM examples
+            CROSS JOIN LATERAL unnest(ARRAY[laplace_id(head),laplace_text_id(head)]) id
+        ), paths AS MATERIALIZED (
+            SELECT k.head,k.id,h.entity,laplace_parts(h.path) parts
+            FROM keys k CROSS JOIN LATERAL laplace_holders(ARRAY[k.id], '{}', false, -1::smallint, -1, 1::smallint) h
+        ), claims AS MATERIALIZED (
+            SELECT p.*, a.witness,s.name,s.lineage FROM paths p
+            JOIN attestation a ON a.claim=p.entity AND a.claim<>a.witness
+            JOIN laplace_witnesses_named() s USING(witness)
+            WHERE name IN ('ATOMIC 2020 Knowledge Graph','ATOMIC10X','ConceptNet')
+              AND cardinality(p.parts)=3 AND p.parts[1]=p.id
+        ), forms AS MATERIALIZED (
+            SELECT k.head, k.id, p.tier, laplace_parts(p.path) AS parts
+            FROM keys k JOIN physicality p ON p.entity=k.id
+        )
+        SELECT json_build_object(
+          'forms',(SELECT json_agg(json_build_object('head',head,'id',id::text,'tier',tier,
+              'parts',parts::text[], 'labels',ARRAY(SELECT content FROM laplace_labels(parts) ORDER BY i))
+              ORDER BY head,tier) FROM forms),
+          'links',(SELECT json_agg(json_build_object('head',head,'id',id::text,'claim',entity::text,
+              'witness',witness::text,'source',name,'lineage',lineage::text,
+              'relation',laplace_text(parts[2]),'tail',laplace_text(parts[3]),
+              'recomposed',laplace_compose(parts)=entity)
+              ORDER BY head,name,entity) FROM claims));
+    """)
+
+
+def annotation_links(query):
+    return query("""
+        WITH features AS (
+            SELECT key, value, laplace_compose(ARRAY[laplace_id(key),laplace_id(value)]) id
+            FROM (VALUES ('PronType','Int'),('Voice','Pass')) v(key,value)
+        ), words AS (
+            SELECT word,laplace_id(word) id FROM unnest(ARRAY['Who','What','Mary','given','received','gave']) word
+        ), probes AS (
+            SELECT word, key, value, laplace_compose(ARRAY[w.id,f.id]) claim FROM words w CROSS JOIN features f
+            UNION ALL
+            SELECT w, r, o, laplace_compose(ARRAY[laplace_id(w),laplace_text_id(r),laplace_id(o)])
+            FROM (VALUES ('was','aux:pass','given'), ('did','aux','receive'), ('the','det','book'),
+                   ('a','det','book'),('the','det','chefs'),('the','det','answers'),('a','det','ovation'),
+                   ('to','case','classes'),('to','case','baseball'),('to','case','Mary'),('from','case','John'),
+                   ('a','case','ovation'),('the','case','chefs'),('the','case','answers'),('John','nsubj','gave'), ('Mary','iobj','gave'),('book','obj','gave')) t(w,r,o)
+        )
+        SELECT coalesce(json_agg(json_build_object('word',word,'key',key,'value',value,'claim',p.claim::text,
+          'witness',a.witness::text) ORDER BY word,key,value,a.witness),'[]'::json)
+        FROM probes p JOIN attestation a USING(claim)
+        JOIN laplace_witnesses_named() s USING(witness) WHERE s.name='Universal Dependencies';
+    """)
+
+
+def event_links(query):
+    """Follow lexical and annotation paths independently of turn ranking."""
+    return query("""
+        WITH sources AS MATERIALIZED (
+            SELECT name, witness, lineage FROM laplace_witnesses_named()
+            WHERE name IN ('Universal Dependencies','PropBank','SemLink','FrameNet','VerbNet')
+        ), patterns AS (
+            SELECT word, relation, laplace_id(word) AS w, laplace_id(relation) AS r
+            FROM unnest(ARRAY['gave','given','give','received','receive']) word
+            CROSS JOIN unnest(ARRAY['lemma','sense','predicate']) relation
+        ), direct AS MATERIALIZED (
+            SELECT p.word, p.relation, p.w, h.entity, laplace_parts(h.path) AS parts, a.witness, s.name
+            FROM patterns p
+            CROSS JOIN LATERAL laplace_holders(ARRAY[p.w], ARRAY[p.r], false, -1::smallint, -1, 1::smallint) h
+            JOIN attestation a ON a.claim=h.entity AND a.claim<>a.witness
+            JOIN sources s ON s.witness=a.witness
+        ), annotated AS MATERIALIZED (
+            SELECT DISTINCT parts[1] example, witness FROM direct
+            WHERE name='PropBank' AND relation='predicate' AND parts[3]=w
+        ), roles AS MATERIALIZED (
+            SELECT x.example, h.entity, laplace_parts(h.path) AS parts, x.witness
+            FROM annotated x CROSS JOIN LATERAL laplace_holders(ARRAY[x.example], '{}', false, -1::smallint, -1, 1::smallint) h
+            JOIN attestation a ON a.claim=h.entity AND a.witness=x.witness
+        ), bindings AS MATERIALIZED (
+            SELECT DISTINCT parts[2] slot, witness FROM roles
+            JOIN physicality p ON p.entity=parts[2]
+            WHERE cardinality(parts)=3 AND parts[1]=example AND cardinality(laplace_parts(p.path))=2
+        ), slot_links AS MATERIALIZED (
+            SELECT b.slot, h.entity, laplace_parts(h.path) AS parts, a.witness, h.rating, h.matches, h.mask
+            FROM bindings b CROSS JOIN LATERAL laplace_holders_with_standings(
+                ARRAY[b.slot], '{}', true, -1::smallint, -1::bigint, 1::smallint, NULL::smallint[], 0::smallint) h
+            JOIN attestation a ON a.claim=h.entity AND a.witness=b.witness
+        )
+        SELECT json_build_object(
+            'slots',(SELECT json_agg(json_build_object('slot',slot::text, 'id',entity::text, 'witness',witness::text,
+                'parts',parts::text[], 'role',laplace_text(slot),'rating',rating,'matches',matches,'mask',mask,
+                'labels',ARRAY(SELECT left(content,80) FROM laplace_labels(parts) ORDER BY i)) ORDER BY slot,entity)
+                FROM slot_links WHERE parts[1]=slot OR parts[cardinality(parts)]=slot),
+            'direct',(SELECT json_agg(json_build_object('word',word,'relation',relation,
+                'id',entity::text,'source',name,'witness',witness::text,'parts',parts::text[],
+                'from',left(laplace_text(parts[1]),160),'to',left(laplace_text(parts[3]),160)) ORDER BY word,relation,entity,witness)
+                FROM direct WHERE cardinality(parts)=3),
+            'examples',(SELECT json_agg(json_build_object('example',example::text,'id',entity::text,
+                'witness',witness::text,'parts',parts::text[],
+                'role',laplace_text(parts[2]),'value',left(laplace_text(parts[3]),120)) ORDER BY example,entity)
+                FROM roles WHERE cardinality(parts)=3 AND parts[1]=example));
+    """)
+
+
+def binding_claims(binding):
+    """Only selected evidence. Keep alternatives out of attribution and proof."""
+    if not binding or "answer_index" not in binding:
+        return set()
+    ids = {binding["focus_claim"], *binding["mapping_claims"]}
+    for frame in (binding["premise"], binding["query"]):
+        for item in (frame, *frame["arguments"]):
+            ids.update(value for key, value in item.items() if key.endswith("_claim"))
+        for a in binding["analyses"]:
+            if a["predicate_index"] == frame["predicate_index"]:
+                ids.update(value for key, value in a.items() if key.endswith("_claim"))
+                ids.update(a.get("determiner_claims", []))
+    ids.update(s["claim"] for s in binding["strands"])
+    return ids
+
+
+def verify_binding(case, step, paths):
+    b = case.get("binding")
+    if not b or step.get("claim_id") or step.get("attribution_input") or step.get("navigation_claim"):
+        return False
+    if b.get("answer") != step["id"] or b.get("program_id") != case["program_id"]:
+        return False
+    occurrences = {o["index"]: o for o in case["occurrences"]}
+    answer = occurrences[b["answer_index"]]
+    start = answer["offset"]
+    span = case["prompt"].encode()[start:start + answer["length"]]
+    if answer["id"] != step["id"] or span != step["text"].encode():
+        return False
+    for key in binding_claims(b):
+        row = paths.get(key)
+        if not row or not row["ordered"] or not row["witnesses"] or not row["matches"] or not row["positive"]:
+            return False
+        if not row["testimony"] or not all(t["lineage"] and t["trust"] is not None for t in row["testimony"]):
+            return False
+    strands = b["strands"]
+    if not strands or len({s["claim"] for s in strands}) != len(strands):
+        return False
+    if not all(math.isclose(s["standing"] * s["policy_weight"], s["weight"]) for s in strands):
+        return False
+    if not math.isclose(math.prod(s["weight"] for s in strands), b["strength"], rel_tol=1e-12):
+        return False
+    if not math.isclose(min(s["standing"] for s in strands), b["minimum_standing"]):
+        return False
+    if not math.isclose(step["confidence"], b["minimum_standing"], rel_tol=1e-5):
+        return False
+    if paths[b["focus_claim"]]["parts"][0] != occurrences[b["focus"]]["id"]:
+        return False
+    for f in (b["premise"], b["query"]):
+        pred = paths[f["predicate_claim"]]
+        sense = paths[f["sense_claim"]]
+        verb = occurrences[f["predicate_index"]]["id"]
+        if (pred["parts"][0] != f["example"] or pred["labels"][1] != "predicate"
+                or sense["parts"][-1] != f["sense"] or sense["labels"][1] != "sense"):
+            return False
+        if f.get("lemma_claim"):
+            lemma = paths[f["lemma_claim"]]
+            if lemma["parts"][::2] != [verb, sense["parts"][0]] or lemma["labels"][1] != "lemma":
+                return False
+        elif verb != sense["parts"][0]:
+            return False
+        for arg in f["arguments"]:
+            claim = paths[arg["argument_claim"]]
+            slot = paths[arg["slot_claim"]]
+            if (occurrences[arg["index"]]["id"] != arg["id"]
+                    or claim["parts"][:2] != [f["example"], arg["slot"]]
+                    or slot["parts"][::2] != [f["sense"], arg["slot"]]
+                    or slot["labels"][1] != "argument slot"):
+                return False
+            if "marker_index" in arg:
+                marker = occurrences[arg["marker_index"]]["id"]
+                if (paths[arg["marker_claim"]]["parts"][0] != marker
+                        or paths[arg["marker_claim"]]["labels"][1] != "case"
+                        or paths[arg["marker_tag_claim"]]["parts"][0] != marker
+                        or paths[arg["marker_tag_claim"]]["labels"][-1] != "ADP"
+                        or paths[arg["marker_source_claim"]]["parts"][1] != arg["slot"]):
+                    return False
+
+    # Independent path join. An alias must meet a numbered SemLink role, and
+    # both the slot-to-class and the slot-to-role claims must be present.
+    mapping = {key: paths[key] for key in b["mapping_claims"]}
+    pairs = {tuple(row["parts"]): key for key, row in mapping.items() if len(row["parts"]) == 2}
+
+    def roles(f, arg):
+        slot = arg["slot"]
+        aliases = {row["parts"][-1] for row in mapping.values()
+                   if len(row["parts"]) == 3 and row["parts"][:2] == [slot, b["alias_relation"]]}
+        if aliases:
+            return aliases, True
+        labels = set()
+        for (sense, cls), key in pairs.items():
+            if sense != f["sense"] or (slot, cls) not in pairs:
+                continue
+            for row in mapping.values():
+                if len(row["parts"]) != 3 or row["parts"][0] != key:
+                    continue
+                label = row["parts"][2]
+                if (slot, label) in pairs and row["labels"][1] == "ARG" + paths[slot]["labels"][1]:
+                    labels.add(label)
+        return labels, False
+
+    p, q = b["premise"], b["query"]
+    linked = False
+    matched = set()
+    found_focus = False
+    for want in q["arguments"]:
+        hole = want["index"] == b["focus"]
+        candidates = []
+        for have in p["arguments"]:
+            if have["index"] in matched or (not hole and have["id"] != want["id"]):
+                continue
+            if p["sense"] == q["sense"]:
+                if have["slot"] != want["slot"]:
+                    continue
+            else:
+                a, x = roles(p, have)
+                c, y = roles(q, want)
+                if (x and y) or len(a & c) != 1:
+                    continue
+                linked |= x or y
+            candidates.append(have["index"])
+        if len(candidates) != 1 or (hole and candidates[0] != b["answer_index"]):
+            return False
+        matched.add(candidates[0])
+        found_focus |= hole
+    return found_focus and len(matched) >= 2 and (p["sense"] == q["sense"] or linked)
+
+
+def read_claims(query, cases):
+    # Verify the path that supplied the output separately from the path
+    # that nominated it. A navigation claim can be unrelated to the answer.
+    ids = {s.get(k) for c in cases for s in c.get("trace", []) for k in ("claim_id", "navigation_claim")}
+    for case in cases:
+        b = case.get("binding")
+        ids.update(binding_claims(b))
+        if b and "answer_index" in b:
+            for f in (b["premise"], b["query"]):
+                ids.update(arg["slot"] for arg in f["arguments"])
+    ids.discard(None)
+    if not ids:
+        return {}
+    if not all(isinstance(v, str) and re.fullmatch("[0-9a-f]{32}", v) for v in ids):
+        raise ValueError("Malformed claim ID in turn receipt")
+    keys = ",".join(f"'{v}'::blake3" for v in sorted(ids))
+    return query(f"""
+        SELECT coalesce(json_object_agg(p.entity::text, json_build_object(
+            'ordered',laplace_compose(laplace_parts(p.path))=p.entity,
+            'parts',laplace_parts(p.path)::text[],
+            'labels',ARRAY(SELECT left(content,120) FROM laplace_labels(laplace_parts(p.path)) ORDER BY i),
+            'witnesses',ARRAY(SELECT a.witness::text FROM attestation a
+                              WHERE a.claim=p.entity AND a.witness<>a.claim ORDER BY 1),
+            'testimony',(SELECT json_agg(json_build_object(
+                'witness',a.witness::text,'lineage',coalesce(a.lineage,r.lineage,a.witness)::text,
+                'trust',coalesce(a.trust,r.trust),'games',a.games,'score',a.score) ORDER BY a.witness)
+                FROM attestation a LEFT JOIN attestation r ON r.claim=a.witness AND r.witness=a.witness
+                WHERE a.claim=p.entity AND a.witness<>a.claim),
+            'rating',(SELECT rating FROM consensus WHERE claim=p.entity),
+            'deviation',(SELECT deviation FROM consensus WHERE claim=p.entity),
+            'positive',(SELECT rating>1500 FROM consensus WHERE claim=p.entity),
+            'matches',(SELECT matches FROM consensus WHERE claim=p.entity))), '{{}}'::json)
+        FROM physicality p WHERE p.entity IN ({keys})
+    """)
+
+
+def verify_steps(case, paths):
+    for step in case.get("trace", []):
+        if "attribution_input" in step and step["attribution_input"] != step.get("claim_id"):
+            return False
+        if step.get("kind") == "bound":
+            if not verify_binding(case, step, paths):
+                return False
+            continue
+        path = paths.get(step.get("claim_id"))
+        if not path or not path["ordered"] or not path["witnesses"] or not path["matches"]:
+            return False
+        if step.get("id") not in path["parts"]:
+            return False
+    return bool(case.get("trace"))
+
+
+def mcp_checker(stack, binary, engine, conn, env, scratch):
+    """Use the native transport tests' private loopback listener and ephemeral credential."""
+    sys.path.insert(0, str(OPS.parent / "Laplace-MCP/tests/deployed"))
+    os.environ.update(LAPLACE_ENGINE_SOURCE=str(OPS.parent / "Laplace-Engine"),
+                      LAPLACE_LPM=str(binary), LAPLACE_CONNINFO=conn)
+    import _lpm
+    fixture = SimpleNamespace(scratch=scratch, work=scratch, data=scratch,
+                              recipes=Path(env["LAPLACE_RECIPES"]))
+    child = dict(env, LAPLACE_ENGINE=str(engine))
+    server = stack.enter_context(_lpm.Server(fixture, "role-acceptance", **child))
+
+    def verify(prompt, index, seed, reference):
+        args = dict(input=prompt, session=f"transfer-check-{index}", user="transfer-check",
+                    read=True, seed=seed, receipt=True)
+        request = dict(jsonrpc="2.0", id=index+1, method="tools/call",
+                       params=dict(name="turn", arguments=args))
+        stats = {}
+        for transport in ("stdio", "http"):
+            start_ns = time.perf_counter_ns()
+            if transport == "stdio":
+                payload = _lpm.mcp(fixture, "turn", args, **child)
+            else:
+                reply = server.request("/mcp", request)
+                if reply.get("id") != index+1 or reply.get("result", {}).get("isError", True):
+                    raise ValueError("HTTP MCP failed to return the requested turn")
+                payload = json.loads(reply["result"]["content"][0]["text"])
+            elapsed_ms = (time.perf_counter_ns() - start_ns) / 1e6
+            received = payload.get("events", [])
+            if payload.get("exit") != 0 or not received or received[-1].get("event") != "work":
+                raise ValueError(f"{transport} is missing the complete turn receipt")
+            if received[:-1] != reference:
+                first = next((n for n, (a, b) in enumerate(zip(received, reference)) if a != b),
+                             min(len(received)-1, len(reference)))
+                raise ValueError(f"{transport} diverged from CLI at event {first}")
+            stats[transport] = dict(elapsed_ms=elapsed_ms, work=received[-1],
+                                    identical_events=len(reference))
+        return stats
+    return verify
+
+
+def evaluate(config, coverage_only, variants=False, japanese=False, mcp=None):
+    host = socket.gethostname().split(".")[0].lower()
+    if host != config["host"].lower() or config["db"] != "laplace":
+        raise ValueError("Unexpected test installation")
+    engine = config["engine"]
+    share = config.get("share") or engine.parent.parent / ("share" if os.name == "nt" else "share/laplace")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "LAPLACE_"))}
+    env.update(config["connection"], PGCONNECT_TIMEOUT="10", PGCLIENTENCODING="UTF8",
+               PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=60000")
+    for name, path in config["artifacts"].items():
+        env["LAPLACE_" + name.upper()] = str(path)
+    env.update(LAPLACE_RECIPES=str(share / "recipes"), LAPLACE_MANIFEST=str(share / "manifest"),
+               LAPLACE_FIRMWARE=str(config.get("firmware", share / "firmware/program.firmware")))
+    conn = "host={address} port={port} user={role} dbname={db}".format(**config)
+    def query(sql):
+        return json.loads(run([str(config["psql"]), "-XwAtq", "-v", "ON_ERROR_STOP=1",
+                               "-d", conn, "-f", "-"], env, sql))
+    report = dict(host=host, engine=sha256(engine), executable=str(engine), profile=env["LAPLACE_FIRMWARE"], seed=1, cases=[], errors=[],
+                  revisions=config.get("revisions"), firmware=sha256(Path(env["LAPLACE_FIRMWARE"])))
+    names = {}
+    for folder in ("unicode", "iso-639", "cili", "open-english-wordnet", "open-multilingual-wordnet", "propbank", "verbnet", "framenet",
+                   "semlink", "verbatlas", "framebase", "universal-dependencies", "predicate-matrix",
+                   "conceptnet", "wiktionary", "tatoeba", "opensubtitles", "atomic-2020", "atomic-10x"):
+        recipe = share / "recipes" / folder / "source"
+        labels = re.findall("^witness (.+)$", recipe.read_text(encoding="utf8"), re.M) if recipe.is_file() else []
+        if labels:
+            names[labels[0]] = folder
+        else:
+            report.setdefault("undeclared", []).append(folder)
+    labels = ",".join(f"convert_from(decode('{s.encode().hex()}','hex'),'UTF8')" for s in names)
+    try:
+        report["coverage"] = query(f"""
+            SELECT json_build_object('extension',extversion,'database',current_database(),
+                'witnesses',(SELECT json_agg(json_build_array(name,witness::text,lineage::text) ORDER BY name)
+                    FROM laplace_witnesses_named()
+                    WHERE name IN ({labels or 'NULL'})),
+                'give_roleset', EXISTS (SELECT FROM entity WHERE id=laplace_id('give.01')))
+              FROM pg_extension WHERE extname='laplace';""")
+    except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        report["errors"].append(str(exc))
+    try:
+        report["joins"] = transfer_map(query)
+        report["event_links"] = event_links(query)
+        report["constructions"] = construction_links(query)
+        report["annotations"] = annotation_links(query)
+        report["masks"] = query("""
+            SELECT json_object_agg(w, json_build_object(
+                'entity', e.id::text, 'mask', to_hex(e.mask),
+                'upos', to_hex(e.mask & laplace_mask_field('upos')),
+                'noun', laplace_mask_has_value(e.mask,'upos','NOUN'),
+                'verb', laplace_mask_has_value(e.mask,'upos','VERB')))
+            FROM unnest(ARRAY['gave','give','book','Book','rake','Mary','John','received']) w
+            LEFT JOIN entity e ON e.id=laplace_id(w);
+        """)
+    except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        report["errors"].append(str(exc))
+    if coverage_only:
+        if japanese:
+            report["language"] = language_evidence(query)
+        print(json.dumps(report, ensure_ascii=True), flush=True)
+        return int(bool(report["errors"]) or not report.get("joins", {}).get("map_matches"))
+    with tempfile.TemporaryDirectory(prefix="laplace-roles-") as tmp, ExitStack() as stack:
+        if mcp:
+            report["mcp"] = sha256(mcp)
+            check_transport = mcp_checker(stack, mcp, engine, conn, env, Path(tmp))
+        tests = [(prompt, expected, None) for prompt, expected in CASES]
+        if variants:
+            tests.extend(VARIANTS)
+        if japanese:
+            tests = JAPANESE
+            try:
+                report["language"] = language_evidence(query)
+            except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                report["errors"].append(str(exc))
+        for i, (prompt, expected, ordinal) in enumerate(tests):
+            receipt = Path(tmp) / f"turn-{i}.jsonl"
+            case = dict(prompt=prompt, expected=expected)
+            report["cases"].append(case)
+            try:
+                # Process startup, connection, read-only turn and receipt write. Keep the
+                # independent SQL checks and subsequent receipt parsing outside this clock.
+                start_ns = time.perf_counter_ns()
+                run([str(engine), "turn", "-d", conn, "--read", "--firmware", env["LAPLACE_FIRMWARE"],
+                     "--seed", str(report["seed"]),
+                     "--as", "transfer-check", "--session", f"transfer-check-{i}",
+                     "--receipt", str(receipt), prompt], env)
+                case["cli_elapsed_ms"] = (time.perf_counter_ns() - start_ns) / 1e6
+                events = [json.loads(line) for line in receipt.read_text(encoding="utf8").splitlines()]
+                resolution, = (e for e in events if e["event"] == "resolve")
+                if resolution.get("turns_before") != 0:
+                    raise ValueError("Unexpected history in transfer check session")
+                case["prompt_id"] = resolution.get("prompt")
+                case["prompt_tier"] = resolution.get("prompt_tier")
+                case["occurrences"] = resolution.get("roles")
+                case["binding"] = next((e for e in events if e["event"] == "binding"), None)
+                case["expected_index"] = ordinal
+                case["frontier"] = next((e for e in events if e["event"] == "frontier"), None)
+                case["policy"] = {k: resolution.get(k) for k in ("scoped", "fan", "hops")}
+                result, = (e for e in events if e["event"] == "realize")
+                final, = (e for e in events if e["event"] == "witness")
+                if mcp:
+                    case["mcp"] = check_transport(prompt, i, report["seed"], events)
+                if final.get("witnessed") is not False:
+                    raise ValueError("Missing read-only disposition")
+                steps = [e for e in events if e["event"] == "step"]
+                case.update(text=result["text"], disposition=result["disposition"], steps=len(steps),
+                            trace=steps, obligations=[e for e in events if e["event"] == "obligations"],
+                            **{k: result.get(k) for k in ("firmware_id", "program_id", "decision_id")})
+                abstained = case["disposition"].startswith("abstained")
+                if expected is None:
+                    reason = (case["binding"] or {}).get("reason")
+                    case["abstention_reason"] = reason
+                    case["matched"] = bool(abstained and case["text"] == "" and reason and
+                                           reason == case["disposition"] and
+                                           "multiple interrogative bindings" not in reason)
+                else:
+                    answer = case["text"].strip().rstrip(".").strip()
+                    case["matched"] = case["disposition"].startswith("complete") and (
+                        answer == expected or (expected == "book" and answer == "a book"))
+                if japanese and "language" in report:
+                    case["input_verified"] = case["prompt_id"] == report["language"]["prompts"][i]
+                    case["matched"] &= case["input_verified"]
+                if ordinal is not None:
+                    case["matched"] &= (case["binding"] or {}).get("answer_index") == ordinal
+            except (AssertionError, OSError, KeyError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                case["error"] = str(exc)
+                if isinstance(exc, subprocess.TimeoutExpired):
+                    break
+    try:
+        report["claims"] = read_claims(query, report["cases"])
+        for case in report["cases"]:
+            case["step_claims_verified"] = verify_steps(case, report["claims"])
+    except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        report["errors"].append(str(exc))
+    print(json.dumps(report, ensure_ascii=True), flush=True)
+    return int(bool(report["errors"]) or not report.get("joins", {}).get("map_matches")
+               or len(report["cases"]) != len(tests)
+               or any(not c.get("matched") or (c["expected"] and not c["step_claims_verified"]) for c in report["cases"]))
+
+
+def compare(include_cloud, coverage_only, variants, japanese):
+    sys.path.insert(0, str(OPS / "installation"))
+    from linux_job import execute, package
+    hosts = ["hart-server"] + (["hart-cloud"] if include_cloud else [])
+    status = 0
+    for host in [*hosts, "hart-desktop"]:
+        try:
+            if host == "hart-desktop":
+                status |= evaluate(desktop(), coverage_only, variants, japanese)
+            else:
+                files = ["acceptance/role_evidence.py", "acceptance/installed_parity.py", f"installation/{host}.json"]
+                if host == "hart-server":
+                    files.append("installation/hart-server-modular.json")
+                job = execute(host, package("Laplace-Operations", OPS, files),
+                              ["python3", "-B", "acceptance/role_evidence.py", "--host", host,
+                               *(["--coverage-only"] if coverage_only else []),
+                               *(["--variants"] if variants else []), *(["--japanese"] if japanese else [])],
+                              timeout=420, capture=False)
+                status |= int(job.returncode != 0)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"{host}: {exc}", file=sys.stderr)
+            status = 1
+    return status
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--host", choices=["hart-server", "hart-cloud"])
+    mode.add_argument("--include-cloud", action="store_true")
+    mode.add_argument("--candidate", type=Path, help="Test a Windows build and checkout firmware against the installed development database and ROMs")
+    suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--japanese", action="store_true", help="Exercise Japanese and mixed-punctuation prompts")
+    suites.add_argument("--variants", action="store_true", help="Also verify unseen participants, ordinals, competing events and unsupported questions")
+    parser.add_argument("--coverage-only", action="store_true", help="Read the source map without running turns")
+    parser.add_argument("--mcp", type=Path, help="Compare candidate CLI receipts with lpm stdio and authenticated loopback HTTP")
+    args = parser.parse_args()
+    if args.mcp and (not args.candidate or args.coverage_only):
+        parser.error("--mcp requires --candidate and executable turns")
+    if args.candidate:
+        config = desktop()
+        config["share"] = config["engine"].parent.parent / "share"
+        config["engine"] = args.candidate.resolve(strict=True)
+        config["firmware"] = OPS.parent / "Laplace-Engine/firmware/program.firmware"
+        config.pop("revisions")  # Installed revision metadata cannot describe a development build.
+        sys.exit(evaluate(config, args.coverage_only, args.variants, args.japanese, args.mcp))
+    sys.exit(evaluate(linux(args.host), args.coverage_only, args.variants, args.japanese) if args.host
+             else compare(args.include_cloud, args.coverage_only, args.variants, args.japanese))

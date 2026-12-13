@@ -6,19 +6,29 @@ work=$(mktemp -d "$TMPDIR/deployment-artifacts.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/locks" "$work/work" "$work/grammars" "$work/installation"
 cp "$ROOT/deploy.sh" "$work/deploy.sh"
-cp "$ROOT/operation-lock.sh" "$work/operation-lock.sh"
+cp "$ROOT/operation-lock.sh" "$ROOT/operation-events.sh" "$work/"
+printf '%s\n' '#!/bin/sh' 'cat >> "$FIXTURE/events"' > "$work/bin/logger"
+chmod +x "$work/bin/logger"
 cp "$ROOT/machine-env.py" "$work/machine-env.py"
 cp "$ROOT/installation/modular.py" "$ROOT/installation/modular_steps.py" "$ROOT/installation/database.py" "$work/installation/"
 printf '' > "$work/machine.env"
 printf 'grammar\n' > "$work/grammars/fixture"
 cat > "$work/laplace.env" <<'ENV'
-export LAPLACE_CONNINFO='dbname=fixture'
+export LAPLACE_CONNINFO='dbname=fixture' LAPLACE_INSTALL_PREFIX="$FIXTURE/installed" LAPLACE_PG_DIR="$FIXTURE/pg"
 export LAPLACE_TIER0="$FIXTURE/tier0.bin" LAPLACE_HIGHWAY="$FIXTURE/tier0.highway"
 export LAPLACE_WORK="$FIXTURE/work" LAPLACE_LOCKS="$FIXTURE/locks"
+export LAPLACE_GRAMMAR_SRC="$FIXTURE/grammar-src"
 export LAPLACE_GRAMMARS="$FIXTURE/grammars" LAPLACE_SRC="$FIXTURE/src"
 export LAPLACE_MACHINE_ENV="$FIXTURE/machine.env" LAPLACE_MODULAR_MANIFEST="${FIXTURE_MANIFEST:-}"
 export PATH="$FIXTURE/bin:$PATH"
 ENV
+mkdir -p "$work/src/Laplace-Engine/tools"
+cat > "$work/src/Laplace-Engine/tools/build_grammars.sh" <<'STUB'
+#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = "$FIXTURE/grammar-src" ] && [ "$2" = "$FIXTURE/grammars" ] || exit 92
+printf 'build grammars\n' >> "$CALL_LOG"
+STUB
+chmod +x "$work/src/Laplace-Engine/tools/build_grammars.sh"
 for command in tune-pg.sh build.sh; do
   cat > "$work/$command" <<'STUB'
 #!/bin/sh
@@ -33,6 +43,13 @@ case "$*" in 'highway --fingerprint'|'deploy --configure-server-cache'|'deploy -
 STUB
 cat > "$work/bin/psql" <<'STUB'
 #!/bin/sh
+if [ "$*" = '-X dbname=postgres -v ON_ERROR_STOP=1 -v db=fixture -q' ]; then
+  query=$(cat)
+  [ "$(printf '%s\n' "$query" | grep -c 'ALTER DATABASE %I RESET')" = 2 ] || exit 89
+  case "$query" in *'RESET extension_control_path'*'RESET dynamic_library_path'*) ;; *) exit 88 ;; esac
+  printf 'reset extension paths\n' >> "$CALL_LOG"
+  exit 0
+fi
 if [ "${ALLOW_GRANTS:-}" = 1 ]; then cat >/dev/null; printf 'modular grants\n' >> "$CALL_LOG"; exit 0; fi
 printf 'UNEXPECTED database mutation\n' >> "$CALL_LOG"
 exit 91
@@ -45,11 +62,22 @@ bash "$work/deploy.sh" as-is > "$work/output" 2>&1 || { cat "$work/output"; exit
 cat > "$work/expected" <<'EXPECTED'
 tune-pg.sh 
 build.sh install
+reset extension paths
+build grammars
 laplace highway --fingerprint
 laplace deploy --configure-server-cache
 laplace status
 EXPECTED
 diff -u "$work/expected" "$CALL_LOG"
+test ! -e "$work/work/logs/deploy"
+python3 - "$work/events" <<'PY'
+import json,sys
+events=[json.loads(line) for line in open(sys.argv[1])]
+assert len({e['operation_id'] for e in events}) == 1
+assert events[0]['phase']=='start' and events[-1]['phase']=='exit' and events[-1]['exit_code']==0
+assert all(e['operation']=='deploy' for e in events)
+assert [e['step'] for e in events if e['phase']=='step_started']==[e['step'] for e in events if e['phase']=='step_finished']
+PY
 echo 'PASS ordinary deployment consumes artifacts without generation, fetch or admission'
 python3 - "$ROOT/installation/hart-server-modular.json" "$work" <<'PY'
 import json,pathlib,socket,sys
@@ -64,6 +92,16 @@ sed -e 's/laplace deploy --configure-server-cache/laplace deploy --prepare\nmodu
 diff -u "$work/expected-modular" "$CALL_LOG"
 grep -q 'modular activation and compatibility readback are required next' "$work/output"
 echo 'PASS modular infrastructure preserves cache bindings and defers comparison until owner activation'
+# A failed nested step must preserve both its own exit and diagnostics.
+printf '%s\n' '#!/bin/sh' 'echo "fixture-private-diagnostic" >&2' 'exit 37' > "$work/build.sh"
+: > "$work/events"
+rc=0
+bash "$work/deploy.sh" as-is > "$work/output" 2> "$work/errors" || rc=$?
+test "$rc" = 37
+grep -q fixture-private-diagnostic "$work/errors"
+! grep -q fixture-private-diagnostic "$work/events"
+tail -1 "$work/events" | grep -q '"phase":"exit","step":"build","exit_code":37'
+echo 'PASS failed deployment preserves exit and private stderr without copying diagnostics to the journal'
 for artifact in "${artifacts[@]}"; do
   mv "$work/$artifact" "$work/held"
   : > "$CALL_LOG"

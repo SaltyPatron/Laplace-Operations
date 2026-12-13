@@ -289,6 +289,34 @@
       ],
       "checks": [
         {
+          "id": "transfer-map",
+          "platform": "windows",
+          "argv": ["py", "-3", "-B", "-X", "utf8", "acceptance/role_evidence.py", "--coverage-only"],
+          "timeout_seconds": 270,
+          "evidence": "Read live lexical masks and require the three SemLink argument claims on the exact PropBank to VerbNet mapping on development and staging. Does not run inference."
+        },
+        {
+          "id": "transfer-evidence",
+          "platform": "windows",
+          "argv": ["py", "-3", "-B", "-X", "utf8", "acceptance/role_evidence.py"],
+          "timeout_seconds": 900,
+          "evidence": "Independent qualification of installed source witnesses, lineage joins, short answers, emitted claim IDs and abstentions on desktop and staging. Claim existence alone cannot establish role binding."
+        },
+        {
+          "id": "transfer-evidence-cloud",
+          "platform": "windows",
+          "argv": ["py", "-3", "-B", "-X", "utf8", "acceptance/role_evidence.py", "--include-cloud"],
+          "timeout_seconds": 1320,
+          "evidence": "Include the running cloud installation in transfer-evidence without starting a VM, ingesting prompts or changing production routing."
+        },
+        {
+          "id": "ingest-readback",
+          "platform": "windows",
+          "argv": ["pwsh", "-NoProfile", "-File", "acceptance/ingest-readback.ps1"],
+          "timeout_seconds": 210,
+          "evidence": "Read the administration run and process contracts on desktop, staging and production using each site's own operator identity. Compare tracked API processes with the latest run records."
+        },
+        {
           "id": "ingest-lifecycle",
           "platform": "any",
           "argv": null,
@@ -462,11 +490,32 @@
           "evidence": "One automatic custom PostgreSQL service, declared data directory and WAL readback, Windows SSPI/TLS over every resolved HART-DESKTOP address, installed monorepo/modular client queries, matching modular artifacts, and ready local IIS substrate."
         },
         {
+          "id": "cloud-determinism",
+          "platform": "windows",
+          "argv": ["py", "-3", "-B", "-X", "utf8", "acceptance/runtime_check.py", "--compare-cloud"],
+          "timeout_seconds": 600,
+          "evidence": "Compare installed desktop, staging and running cloud Engine and PostgreSQL outputs. Verify each declared cloud source has an actual attesting witness. Does not start the VM."
+        },
+        {
+          "id": "cross-host-determinism",
+          "platform": "windows",
+          "argv": ["py", "-3", "-B", "-X", "utf8", "acceptance/runtime_check.py", "--compare"],
+          "timeout_seconds": 480,
+          "evidence": "Compare HART-DESKTOP development with hart-server staging using installed ROM bytes, multilingual ordered IDs, PostgreSQL point EWKB and Hilbert keys, and Engine and database fingerprints. Run candidate setup and repair preflight without activating them. This does not switch production or start hart-cloud."
+        },
+        {
+          "id": "staging-setup-boundaries",
+          "platform": "windows",
+          "argv": ["py", "-3", "-B", "-X", "utf8", "acceptance/runtime_check.py", "--staging-suite"],
+          "timeout_seconds": 480,
+          "evidence": "Run the same setup, operation events, rollback and identity contracts from the checkout on the Linux staging host, without touching its installation."
+        },
+        {
           "id": "runtime-setup-boundaries",
           "platform": "linux",
-          "argv": ["python3", "tests/runtime-owner.py"],
-          "timeout_seconds": 60,
-          "evidence": "Operations forwards to the configured monorepo owner and preserves arguments and failures. Runtime/TLS/identity checks now run in SaltyPatron/Laplace scripts/test-runtime-installation.py; installed credential refresh remains a separate check."
+          "argv": ["python3", "-B", "acceptance/runtime_check.py", "--suite"],
+          "timeout_seconds": 480,
+          "evidence": "Exercise product and Operations runtime selection, host repair, role provisioning, TLS, identity and credential rollback boundaries against the same source checkout."
         },
         {
           "id": "runtime-setup-preflight",
@@ -576,9 +625,16 @@
       ],
       "checks": [
         {
+          "id": "cloud-off-route",
+          "platform": "any",
+          "argv": ["pwsh", "-NoProfile", "-File", "acceptance/cloud-off-serving.ps1", "-RouteOnly"],
+          "timeout_seconds": 120,
+          "evidence": "Read public readiness, correlate an established production API socket with a live hart-server laplace session and bracket the observation with GCP power state. No key issuance or routing changes."
+        },
+        {
           "id": "cloud-off-serving",
           "platform": "any",
-          "argv": ["pwsh", "-NoProfile", "-File", "acceptance/cloud-off-serving.ps1", "-ControlHost", "hart-server", "-Gcloud", "/home/ahart/google-cloud-sdk/bin/gcloud", "-Project", "project-f5812b96-f924-41a4-94c", "-Zone", "us-east1-b", "-CloudHost", "hart-cloud", "-ApplicationHost", "hart-prod", "-PublicBase", "https://api.hartonomous.com", "-PublicMcp", "https://mcp.hartonomous.com/mcp"],
+          "argv": ["pwsh", "-NoProfile", "-File", "acceptance/cloud-off-serving.ps1"],
           "timeout_seconds": 150,
           "evidence": "End-to-end operation receipts with cloud-off state and the actual selected target."
         }

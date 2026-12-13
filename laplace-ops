@@ -8,6 +8,8 @@ usage() {
   echo 'Laplace Operator CLI (laplace-ops) — canonical database: laplace'
   echo ''
   echo '  laplace-ops runs'
+  echo '  laplace-ops inventory [--json]'
+  echo '  laplace-ops cloud status|inspect|plan|ingest|acquire [-Minutes N]|release -Lease ID'
   echo '  laplace-ops sources [--json]                                         installed recipe catalog'
   echo '  laplace-ops ingest [--target staging] [SOURCE...] [--wait]           ingest local or via ingest.yml'
   echo '  laplace-ops seed --target staging --yes [--wait]                     drop, deploy, bind caches & reseed via laplace.yml'
@@ -17,6 +19,8 @@ usage() {
   echo '  laplace-ops clean|cleanup|storage [--target staging|production] [--receipt PATH]'
   echo '  laplace-ops data [--target staging] [status|fetch|record] [SET...]'
 }
+if [[ "$operation" == inventory ]]; then exec node "$here/audit/operations.mjs" "$@"; fi
+if [[ "$operation" == cloud ]]; then exec pwsh -NoProfile -File "$here/cloud/operator.ps1" "$@"; fi
 while (($#)); do
   case "$1" in
     --target|-Target) (($# >= 2)) || { usage >&2; exit 2; }; target=$2; shift 2 ;;

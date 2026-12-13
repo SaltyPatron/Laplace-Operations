@@ -4,22 +4,21 @@ import io
 import json
 import os
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from runtime_checkout import product_source
 
-ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("substrate_sync", ROOT / "secrets/database-sync.py")
+spec = importlib.util.spec_from_file_location("substrate_sync", product_source("database-sync.py"))
 selector = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(selector)
 
 
 class SubstrateCompatibility(unittest.TestCase):
-    def exercise_refresh(self, *, prior=False, application_failure=False, activation_failure=False):
+    def exercise_refresh(self, *, prior=False, application_failure=False, activation_failure=False, select=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             credentials = root / 'approle.json'
@@ -42,10 +41,15 @@ class SubstrateCompatibility(unittest.TestCase):
                 else: body = {}
                 return io.BytesIO(json.dumps(body).encode())
             def run(arguments, **kwargs):
-                self.assertEqual(pgpass.read_text(), original, 'Credential publication occurred before all authentication checks')
+                if select and len(requests) > 4:
+                    self.assertEqual(pgpass.read_text(), original + expected)
+                else:
+                    self.assertEqual(pgpass.read_text(), original, 'Credential publication occurred before all authentication checks')
+                if "text" in arguments:
+                    return subprocess.CompletedProcess(arguments, 0, 'tier 0   ' + 'ac' * 32 + '\n', '')
                 role = arguments[arguments.index('-U') + 1]
                 failed = application_failure and role == 'runtime'
-                return subprocess.CompletedProcess(arguments, int(failed), role + ('|receipt' if role == 'reader' else '') + '\n', '')
+                return subprocess.CompletedProcess(arguments, int(failed), role + ('|' + 'ac' * 32 if role == 'reader' else '') + '\n', '')
             def activate(*args):
                 activations.append(pgpass.read_text())
                 if activation_failure and len(activations) == 1:
@@ -55,6 +59,16 @@ class SubstrateCompatibility(unittest.TestCase):
                     '--bao-address', 'https://bao.invalid', '--application-record', 'application-runtime',
                     '--restart-on-change', '--verification-base', 'https://api.invalid']
             account = SimpleNamespace(pw_dir=str(root), pw_uid=os.getuid(), pw_gid=os.getgid())
+            if select:
+                argv += ['--select', '--root-certificate', str(root / 'ca.pem')]
+                (root / 'ca.pem').touch()
+                (root / 'app/cli').mkdir(parents=True)
+                engine = root / 'app/cli/laplace'
+                engine.touch(mode=0o755)
+                (root / 'tier0.bin').touch()
+                api = root / 'app/laplace-api.env'
+                api.write_text(f'LAPLACE_TIER0={root}/tier0.bin\nLAPLACE_DB=Host=old;Maximum Pool Size=3\n')
+                (root / 'machine.env').write_text('UNRELATED=preserve\n')
             with patch.object(sys, 'argv', argv), patch.object(selector.pwd, 'getpwnam', return_value=account), \
                     patch.object(selector.urllib.request, 'urlopen', side_effect=request), \
                     patch.object(selector.subprocess, 'run', side_effect=run), patch.object(selector, 'activate', side_effect=activate), \
@@ -65,6 +79,16 @@ class SubstrateCompatibility(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, 'activation failed'): selector.main()
                 else:
                     selector.main()
+                    if select:
+                        files = [api, pgpass, root / 'machine.env']
+                        before = [f.stat().st_ino for f in files]
+                        selector.main()
+                        self.assertEqual(before, [f.stat().st_ino for f in files])
+                        self.assertIn('SSL Mode=VerifyFull;Root Certificate=', api.read_text())
+                        self.assertIn('Maximum Pool Size=3', api.read_text())
+                        self.assertIn('sslmode=verify-full', files[2].read_text())
+                        self.assertIn('LAPLACE_DATABASE_RUNTIME_DB=', files[2].read_text())
+                        self.assertIn('UNRELATED=preserve', files[2].read_text())
             self.assertEqual(requests[-1], 'auth/token/revoke-self')
             self.assertEqual(pgpass.stat().st_mode & 0o777, 0o600)
             if application_failure:
@@ -85,6 +109,9 @@ class SubstrateCompatibility(unittest.TestCase):
 
     def test_unchanged_credentials_do_not_restart_the_api(self):
         self.exercise_refresh(prior=True)
+
+    def test_selection_preserves_certificate_and_pool_and_converges(self):
+        self.exercise_refresh(select=True)
 
     def test_failed_refresh_restores_credentials_before_recovering_service(self):
         self.exercise_refresh(activation_failure=True)
@@ -119,20 +146,38 @@ class SubstrateCompatibility(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "app").mkdir()
+            (root / "bin").mkdir()
+            (root / "bin/laplace").touch(mode=0o755)
             artifact = root / "tier zero.bin"
-            receipt = bytes(range(16))
-            artifact.write_bytes(struct.pack("<II", 0x4652504C, 4) + bytes(120) + receipt)
+            receipt = bytes(range(32)).hex()
+            artifact.write_bytes(b"opaque native artifact")
             config = root / "app/laplace-api.env"
-            for value in (str(artifact), '"' + str(artifact) + '"'):
-                config.write_text("LAPLACE_PERFCACHE_BIN=" + value + "\n")
-                before = config.read_bytes(), artifact.read_bytes()
-                self.assertEqual(selector.validate_substrate_receipt(root, receipt.hex()), receipt.hex())
-                with self.assertRaisesRegex(ValueError, "incompatible"):
-                    selector.validate_substrate_receipt(root, "ff" * 16)
-                self.assertEqual(before, (config.read_bytes(), artifact.read_bytes()))
-            artifact.write_bytes(struct.pack("<II", 0x4652504C, 999) + bytes(120) + receipt)
-            with self.assertRaisesRegex(ValueError, "Unsupported"):
-                selector.validate_substrate_receipt(root, receipt.hex())
+            with patch.object(selector.subprocess, 'run') as probe:
+                probe.return_value = subprocess.CompletedProcess([], 0, f"tier 0     {receipt}\n", "")
+                config.write_text(f'LAPLACE_PERFCACHE_BIN={artifact}\n')
+                with self.assertRaisesRegex(ValueError, 'must declare'):
+                    selector.validate_substrate_receipt(root, receipt)
+                for value in (str(artifact), '"' + str(artifact) + '"'):
+                    config.write_text("LAPLACE_TIER0=" + value + "\n")
+                    before = config.read_bytes(), artifact.read_bytes()
+                    self.assertEqual(selector.validate_substrate_receipt(root, receipt), receipt)
+                    self.assertEqual(probe.call_args.args[0], [str(root / 'bin/laplace'), 'text', 'a'])
+                    self.assertEqual(probe.call_args.kwargs['env']['LAPLACE_TIER0'], str(artifact))
+                    with self.assertRaisesRegex(ValueError, "incompatible"):
+                        selector.validate_substrate_receipt(root, "ff" * 32)
+                    self.assertEqual(before, (config.read_bytes(), artifact.read_bytes()))
+                for extra, reason in [('LAPLACE_TIER0', 'Duplicate'), ('LAPLACE_PERFCACHE_BIN', 'Conflicting')]:
+                    config.write_text(f'LAPLACE_TIER0={artifact}\n{extra}={root}/app/laplace-api.env\n')
+                    with self.assertRaisesRegex(ValueError, reason):
+                        selector.validate_substrate_receipt(root, receipt)
+                config.write_text(f'LAPLACE_TIER0={artifact}\n')
+                for bad in (receipt[:32], '0' * 64, 'nonhex'):
+                    with self.assertRaisesRegex(ValueError, 'invalid Tier-0 fingerprint'):
+                        selector.validate_substrate_receipt(root, bad)
+                for code, output in [(1, f'tier 0     {receipt}\n'), (0, ''), (0, f'tier 0     {receipt}\n' * 2)]:
+                    probe.return_value = subprocess.CompletedProcess([], code, output, "")
+                    with self.assertRaisesRegex(ValueError, 'failed to fingerprint'):
+                        selector.validate_substrate_receipt(root, receipt)
 
 
 if __name__ == "__main__":

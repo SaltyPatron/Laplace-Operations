@@ -1,0 +1,12 @@
+{
+  "host": "hart-cloud",
+  "machine": {
+    "LAPLACE_INSTALL_PREFIX": "/opt/laplace",
+    "LAPLACE_PG_DIR": "/usr/local/pgsql",
+    "LAPLACE_PGPORT": "5432",
+    "LAPLACE_ROLE": "laplace"
+  },
+  "database": "laplace",
+  "socket": "/tmp",
+  "required_sources": ["unicode", "iso-639", "cili", "open-english-wordnet"]
+}

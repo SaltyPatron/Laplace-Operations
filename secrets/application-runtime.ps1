@@ -7,12 +7,21 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/process.ps1"
+. "$PSScriptRoot/../installation/runtime-source.ps1"
 function Sh([string]$Value) { "'" + $Value.Replace("'", "'\''") + "'" }
+function Get-ApplicationRuntimeFiles {
+    param([string]$Repository, [ValidateSet('prepare','activate','resources')] [string]$Phase)
+    foreach ($name in 'application-runtime.py','database-sync.py') {
+        Get-LaplaceRuntimeSource -Name $name -Repository $Repository
+    }
+    if ($Phase -eq 'resources') {
+        (Get-Item -LiteralPath "$PSScriptRoot/../tune-pg.sh" -ErrorAction Stop).FullName
+    }
+}
 function New-ApplicationRuntimeVerification($Configuration,[string]$Repository,[ValidateSet('verify','resources-check')][string]$ReadbackPhase='verify'){
     # Verification executes the canonical owner's readback in memory. It does
     # not install scripts, create remote scratch, or replace serving artifacts.
-    $owner=Join-Path $Repository 'deploy/linux/runtime/application-runtime.py'
-    if(-not [IO.Path]::IsPathFullyQualified($Repository) -or -not(Test-Path -LiteralPath $owner -PathType Leaf)){throw 'The declared monorepo runtime verifier is missing.'}
+    $owner=Get-LaplaceRuntimeSource -Name application-runtime.py -Repository $Repository
     if($Configuration.host -notmatch '^[a-zA-Z0-9._-]+$'){throw 'Invalid runtime verification host.'}
     $loader='import io,json,sys; p=json.load(sys.stdin); sys.stdin=io.StringIO(json.dumps(p["configuration"])); ns={"__name__":"laplace_runtime_readback","__file__":"<laplace-runtime-verification>"}; exec(compile(p["source"],ns["__file__"],"exec"),ns); ns["main"](["--phase",p["phase"],"--stdout-only"],resource_tuner=p["tuner"])'
     $tuner=if($ReadbackPhase -eq 'resources-check'){[IO.File]::ReadAllText((Join-Path $PSScriptRoot '../tune-pg.sh'))}else{$null}
@@ -22,15 +31,16 @@ if($MyInvocation.InvocationName -eq '.'){return}
 $targets = Get-Content -LiteralPath $Installation -Raw | ConvertFrom-Json -AsHashtable
 if (-not $targets.ContainsKey($Target)) { throw 'No application runtime installation declared for this target.' }
 $config = $targets[$Target]
+$repository = Get-LaplaceRuntimeRepository
 $root = "kv/hosts/$($config.host)"
 if($Phase -in 'verify','resources-check'){
-    . "$PSScriptRoot/../laplace.env.ps1"
-    $repository=if($env:LAPLACE_MONOREPO){$env:LAPLACE_MONOREPO}else{Join-Path $env:LAPLACE_SRC 'Laplace'}
     $request=New-ApplicationRuntimeVerification $config $repository $Phase
     $command=($request.arguments|ForEach-Object {Sh $_}) -join ' '
     Invoke-Program ssh @('-o','BatchMode=yes',$config.host,$command) $request.payload -TimeoutSeconds 300
     return
 }
+# Resolve every input before writing policy, enrolling a host or changing credentials.
+$sources = @(Get-ApplicationRuntimeFiles -Repository $repository -Phase $Phase)
 if ($Phase -eq 'prepare') {
     if ($config.bao_role -notmatch '^[a-z][a-z0-9_-]*$' -or $config.host -notmatch '^[a-zA-Z0-9._-]+$' -or $config.record -notmatch '^[a-z][a-z0-9_-]*$') {
         throw 'Invalid workload policy declaration.'
@@ -69,13 +79,10 @@ $record = $null
 }
 $remote = $config.work.TrimEnd('/')
 $null = Invoke-Program ssh @('-o','BatchMode=yes',$config.host,('sudo -n install -d -o "$(id -un)" -- ' + (Sh $remote)))
-foreach ($file in 'application-runtime.py','database-sync.py') {
-    & scp "$PSScriptRoot/$file" "$($config.host):$remote/$file"
+foreach ($source in $sources) {
+    $file = [IO.Path]::GetFileName($source)
+    & scp $source "$($config.host):$remote/$file"
     if ($LASTEXITCODE) { throw "Cannot transfer runtime installer $file" }
-}
-if ($Phase -in 'resources','resources-check') {
-    & scp "$PSScriptRoot/../tune-pg.sh" "$($config.host):$remote/tune-pg.sh"
-    if ($LASTEXITCODE) { throw 'Cannot transfer the declared database tuner.' }
 }
 $command = (@('sudo','-n','python3',"$remote/application-runtime.py",'--phase',$Phase) | ForEach-Object { Sh $_ }) -join ' '
 Invoke-Program ssh @('-o','BatchMode=yes',$config.host,$command) ($config | ConvertTo-Json -Compress) -TimeoutSeconds 300

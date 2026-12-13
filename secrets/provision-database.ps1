@@ -15,6 +15,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/process.ps1"
+. "$PSScriptRoot/../installation/runtime-source.ps1"
+$roleSource = Get-LaplaceRuntimeSource -Name database-role.py
 $null = [Net.IPAddress]::Parse($ClientAddress)
 $path = "kv/hosts/$ClientHost/substrate"
 $names = Invoke-Program bao @('kv','list','-format=json',"kv/hosts/$ClientHost") | ConvertFrom-Json
@@ -36,7 +38,7 @@ $payload = @{
     database = $Database; role = $Role; password = $record.password; client_address = $ClientAddress
     psql = $PsqlPath; admin_socket = $AdminSocket; admin_role = $AdminRole; lock = $HostLock; port = $Port
 }
-$program = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PSScriptRoot/database-role.py"))
+$program = [Convert]::ToBase64String([IO.File]::ReadAllBytes($roleSource))
 $command = "python3 -c 'import base64;exec(base64.b64decode(`"$program`"))'"
 Invoke-Program ssh @('-o','BatchMode=yes','-o','ConnectTimeout=10',$DatabaseHost,$command) ($payload | ConvertTo-Json -Compress)
 if ($selectionChanged -and $AllowTargetChange) {

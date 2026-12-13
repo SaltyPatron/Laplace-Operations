@@ -15,6 +15,15 @@ class CloudIdle(unittest.TestCase):
         self.assertEqual(idle.active_leases(records, 100), ['laplace-lease-1-2'])
         self.assertEqual(idle.active_leases(records, 301), [])
 
+    def test_releasing_one_lease_keeps_independent_owner_active(self):
+        owner = 'a' * 32
+        operator = 'laplace-lease-operator-' + owner
+        run = 'laplace-lease-1-2'
+        records = {operator: owner + ' 200', run: '2 300'}
+        self.assertEqual(idle.active_leases(records, 100), [operator, run])
+        self.assertEqual(idle.active_leases({operator: records[operator]}, 100), [operator])
+        self.assertEqual(idle.active_leases(records, 200), [run])
+
     def test_corrupt_lease_cannot_trigger_shutdown(self):
         for value in ('', 'run', 'run nonsense', 'run -1', 'too many fields 200'):
             with self.subTest(value=value), self.assertRaises(ValueError):

@@ -65,7 +65,9 @@ jobs:
         with:
           node-version: '24'
       - name: Verify source indexing and credential suppression
-        run: node audit/test-configuration-index.mjs
+        run: |
+          node audit/test-configuration-index.mjs
+          node --test audit/test-operations.mjs
   boundaries:
     if: ${{ !inputs.logging_only }}
     runs-on: [self-hosted, laplace, Laplace-Operations, staging]
@@ -84,6 +86,18 @@ jobs:
           path: Salty-Suite
           token: ${{ secrets.LAPLACE_CHECKOUT }}
           persist-credentials: false
+      - name: Check out the product runtime exercised by setup and repair
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: SaltyPatron/Laplace
+          path: Laplace
+          token: ${{ secrets.LAPLACE_CHECKOUT }}
+          persist-credentials: false
+          sparse-checkout: |
+            deploy/linux/runtime
+            scripts/machine-env.py
+            scripts/test-runtime-installation.py
+          sparse-checkout-cone-mode: false
       - name: Provide the pinned PowerShell in the runner's tool cache
         run: bash .github/scripts/provide-pwsh.sh
       - name: Check deployment sequencing and failure propagation
@@ -98,9 +112,6 @@ jobs:
           bash tests/operation-lock.sh
           python3 tests/host-locks.py
           bash tests/workspace-code.sh
-          bash tests/ingest-wal.sh
-          bash tests/deployment-artifacts.sh
-          bash tests/prepared-artifacts-incremental.sh
           bash tests/modular-activation.sh
           bash tests/native-inputs.sh
           bash tests/deployment-readback.sh
@@ -109,13 +120,10 @@ jobs:
           ruby tests/secrets-setup.rb
           bash tests/appdb-secrets.sh
           bash tests/secrets-recovery.sh
-          python3 tests/database-compatibility.py
+          LAPLACE_MONOREPO="$GITHUB_WORKSPACE/Laplace" python3 -B acceptance/runtime_check.py --suite
           python3 tests/dependency-revisions.py
-          python3 tests/cloud-idle.py
           python3 tests/development-database.py
-          python3 tests/substrate-maintain.py
-          python3 tests/host-repair.py
-          python3 tests/runtime-owner.py
+          LAPLACE_MONOREPO="$GITHUB_WORKSPACE/Laplace" pwsh -NoProfile -File tests/application-runtime-verification.ps1
           python3 tests/modular-installation.py
           python3 tests/database-restart.py
           python3 tests/linux-operator.py
