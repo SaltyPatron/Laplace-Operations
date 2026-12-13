@@ -31,6 +31,7 @@ param(
     [switch]$Force,
     [switch]$AsIs,
     [switch]$Json,
+    [switch]$Published,
     [string]$Check,
     [switch]$List,
     [switch]$Installed,
@@ -93,6 +94,7 @@ Laplace Operator & Developer CLI (laplace-ops) — canonical database: 'laplace'
 
 EVERYDAY COMMANDS
   laplace-ops inventory [-Json]       Inspect checkout references, workflows and acceptance coverage offline
+  laplace-ops inventory -Published    Compare worktrees and branches with GitHub via gh (also accepts -Json)
   laplace-ops cloud status | inspect | plan | ingest
   laplace-ops cloud acquire [-Minutes 30] | release -Lease <id>
   laplace-ops unify                   Verify CLI, IIS, UCI, PostgreSQL, and live HTTPS all target 'laplace'
@@ -127,15 +129,18 @@ ADVANCED / LOCAL DEVELOPMENT (http://localhost:5187 & https://dev.hartonomous.co
 '@ | Write-Host
     exit 0
 }
+if ($Published -and $Operation -ne 'inventory') { throw '-Published applies only to inventory' }
 if ($Operation -in 'inventory','cloud') {
     $allowed=@('Operation','RemainingArgs')
-    if ($Operation -eq 'cloud') { $allowed+=@('CloudAction','Minutes','Lease') } else { $allowed+='Json' }
+    if ($Operation -eq 'cloud') { $allowed+=@('CloudAction','Minutes','Lease') } else { $allowed+=@('Json','Published') }
     foreach ($option in $PSBoundParameters.Keys) {
         if ($option -notin $allowed) { throw "$option is not valid for $Operation" }
     }
     if ($Operation -eq 'inventory') {
-        if ($RemainingArgs.Count) { throw 'inventory takes only -Json' }
-        $options=if ($Json) { '--json' }
+        if ($RemainingArgs.Count) { throw 'inventory takes only -Published and -Json' }
+        $options=@()
+        if ($Published) { $options+='--published' }
+        if ($Json) { $options+='--json' }
         & node "$PSScriptRoot/audit/operations.mjs" @options
         exit $LASTEXITCODE
     }

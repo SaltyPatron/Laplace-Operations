@@ -8,7 +8,7 @@ usage() {
   echo 'Laplace Operator CLI (laplace-ops) — canonical database: laplace'
   echo ''
   echo '  laplace-ops runs'
-  echo '  laplace-ops inventory [--json]'
+  echo '  laplace-ops inventory [--published] [--json]   --published compares GitHub via gh'
   echo '  laplace-ops cloud status|inspect|plan|ingest|acquire [-Minutes N]|release -Lease ID'
   echo '  laplace-ops sources [--json]                                         installed recipe catalog'
   echo '  laplace-ops ingest [--target staging] [SOURCE...] [--wait]           ingest local or via ingest.yml'

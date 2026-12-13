@@ -4,11 +4,12 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {publication, summarizePublication} from './publication.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repositories = ['Laplace-Operations', 'Laplace', 'Laplace-Native', 'Laplace-postgres',
   'Laplace-Engine', 'Laplace-MCP', 'Laplace-UCI', 'Laplace-Prototype', 'Laplace-Conventional',
-  'Laplace-Wiki', 'Salty-Suite', 'ScriptWriter'];
+  'Laplace-Wiki', 'Salty-Suite', 'ScriptWriter', 'code-search'];
 const source = /(?:\.(?:sh|bash|ps1|psm1|py|cmd|bat|mjs|cjs|rb|sql|cmake|targets|service|timer)|(?:^|\/)(?:laplace-ops|Makefile|CMakeLists.txt|package.json|laplace.env)|^\.github\/.+\.ya?ml)$/i;
 const scripted = /(?:^|\/)(?:scripts|tools|audit|tests?|e2e|\.github)\/.+\.(?:js|jsx|ts|tsx)$/i;
 const indicators = {
@@ -91,10 +92,17 @@ export function inventory(root) {
 }
 if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   const args=process.argv.slice(2);
-  if (args.length>1 || (args.length && args[0]!=='--json')) throw Error('usage: inventory [--json]');
-  const result=inventory(path.resolve(here,'../..'));
-  if (args.length) console.log(JSON.stringify(result));
-  else {
+  if (args.some(arg=>!['--json','--published'].includes(arg)) || new Set(args).size!==args.length)
+    throw Error('usage: inventory [--published] [--json]');
+  const root=path.resolve(here,'../..');
+  if (args.includes('--published')) {
+    const report=publication(root,repositories);
+    console.log(args.includes('--json') ? JSON.stringify(report) : summarizePublication(report));
+    if (report.some(row=>row.error)) process.exitCode=1;
+  } else if (args.includes('--json')) {
+    console.log(JSON.stringify(inventory(root)));
+  } else {
+    const result=inventory(root);
     console.log('Local source inventory. References and effects are static hints. Dynamic callers need verification.');
     for (const [repo,sha] of Object.entries(result.revisions)) {
       const scripts=result.scripts.filter(n=>n.file.startsWith(repo+'/'));
