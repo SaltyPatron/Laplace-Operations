@@ -77,6 +77,29 @@ class CorpusEffect(unittest.TestCase):
         for change in (dict(text="definition mentioning Paris"), dict(trace=[]), dict(work=dict(truncated=True))):
             self.assertFalse(grounding.check(dict(case, **change), "Paris"))
 
+    def test_trace_selection_cannot_change_the_prompt_or_the_witness_scope(self):
+        watched, witness = "a" * 32, "b" * 32
+        prompt = "A question"
+        policy = dict(scoped=True, scope_count=1)
+        def read(case, events, ordinal):
+            case.update(policy=policy)
+        def probe(entries):
+            lines = [dict(event="watch", entries=entries), dict(event="work")]
+            with patch.object(effect, "run", return_value="\n".join(map(json.dumps, lines))) as run, \
+                    patch.object(effect, "read_turn", read):
+                result, = effect.probe("engine", {"LAPLACE_FIRMWARE": "program"}, "db",
+                                       [(prompt, None, None)], [witness], [watched])
+                command = run.call_args.args[0]
+                self.assertIn("--read", command)
+                self.assertEqual(command[command.index("--witness-ids")+1], witness)
+                self.assertEqual(command[command.index("--watch-ids")+1], watched)
+                self.assertEqual(command[command.index("--")+1:], [prompt])
+                return result
+        self.assertEqual(probe([{"id": watched}])["watch"][0]["entries"], [{"id": watched}])
+        for invalid in ([], [{"id": witness}], [{"id": watched}, {"id": watched}]):
+            with self.assertRaisesRegex(ValueError, "incomplete candidate trace"):
+                probe(invalid)
+
     def test_slot_retirement_preserves_identity_but_reassignment_does_not(self):
         bank = {"role": {"offset": "8", "list": "upos"}}
         slot = {"key": "NOUN", "id": "a" * 32, "status": "live"}

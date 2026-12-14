@@ -110,9 +110,11 @@ def database_signature(query):
            WHERE e.extname='laplace'""")
 
 
-def probe(engine, env, conn, cases, ids):
+def probe(engine, env, conn, cases, ids, watch=None):
     result = []
     options = ["--witness-ids", ",".join(ids)] if ids is not None else []
+    if watch:
+        options += ["--watch-ids", ",".join(watch)]
     for prompt, expected, ordinal in cases:
         lines = run([str(engine), "turn", "-d", conn, "--read", "--firmware", env["LAPLACE_FIRMWARE"],
                      "--as", "transfer-check", "--session", "stateless", "--seed", "1",
@@ -120,6 +122,11 @@ def probe(engine, env, conn, cases, ids):
         events = [json.loads(line) for line in lines.splitlines()]
         case = dict(prompt=prompt, expected=expected)
         read_turn(case, events, ordinal)
+        if watch:
+            case["watch"] = [event for event in events if event["event"] == "watch"]
+            if not case["watch"] or any(sorted(watch) != sorted(e["id"] for e in event["entries"])
+                                        for event in case["watch"]):
+                raise ValueError("Missing or incomplete candidate trace")
         policy = case["policy"]
         if policy["scoped"] != (ids is not None) or (ids is not None and policy["scope_count"] != len(ids)):
             raise ValueError("Engine did not apply the selected scope")
@@ -161,8 +168,60 @@ def signature(cases):
              c["policy"]["hops"]) for c in cases]
 
 
+def installed_reader(config, args):
+    """Run the shipped CLI paired with an application or a retained operator release.
+    Keep the operator's read-only database selection. No web credentials or app writes.
+    """
+    mode = getattr(args, "reader", None)
+    if not mode:
+        return
+    if args.candidate:
+        raise ValueError("A build candidate cannot also be an installed reader")
+    if mode == "product" and args.host:
+        prefix = config["prefix"]
+        root = prefix / "app"
+        share = prefix / "share/laplace"
+        config.update(engine=root / "laplace", share=share,
+                      connection={"LD_LIBRARY_PATH": str(prefix / "lib")},
+                      revisions={"Laplace": (root / ".laplace-source-revision").read_text().strip()},
+                      abi=root / "liblaplace_engine_abi.so",
+                      artifacts={"tier0": share / "tier0.bin", "flags": share / "tier0.flags",
+                                 "highway": share / "highway.bin"})
+        return
+    if args.host or not args.release_root:
+        raise ValueError("Use --release-root with a local IIS web directory or retained client package")
+    root = args.release_root.resolve(strict=True)
+    if mode == "product":
+        active = json.loads((root / "active.json").read_text(encoding="utf-8-sig"))["revision"]
+        if not re.fullmatch("[a-f0-9]{64}", active):
+            raise ValueError("Invalid IIS release selector")
+        root = root / "releases" / active
+        manifest = json.loads((root / "iis-package.json").read_text(encoding="utf-8-sig"))
+        if manifest["revision"] != active:
+            raise ValueError("Unexpected IIS package")
+        files = {Path(f["path"]).as_posix(): f["sha256"].lower() for f in manifest["files"]}
+        share = root / "share/laplace"
+        config.update(engine=root / "laplace.exe", share=share, abi=root / "laplace_engine_abi.dll",
+                      revisions={"Laplace": manifest["source_revision"]},
+                      artifacts={"tier0": share / "tier0.bin", "flags": share / "tier0.flags",
+                                 "highway": (share / "tier0.highway" if (share / "tier0.highway").is_file()
+                                             else share / "highway.bin")})
+    else:
+        manifest = json.loads((root / "package.json").read_text(encoding="utf-8-sig"))
+        files = manifest["files"]
+        share = root / "share"
+        config.update(engine=root / "bin/laplace.exe", share=share, revisions=manifest["revisions"],
+                      artifacts={"tier0": share / "prepared/tier0.bin", "flags": share / "prepared/tier0.flags",
+                                 "highway": share / "prepared/tier0.highway"})
+    for path in [config["engine"], share / "firmware/program.firmware", *config["artifacts"].values(),
+                 *([config["abi"]] if "abi" in config else [])]:
+        if files.get(path.relative_to(root).as_posix()) != sha256(path):
+            raise ValueError(f"Installed package mismatch for {path.name}")
+
+
 def verified_target(args):
     config = linux(args.host) if args.host else desktop()
+    installed_reader(config, args)
     if args.candidate:
         config["share"] = config["engine"].parent.parent / "share"
         config["engine"] = args.candidate.resolve(strict=True)
@@ -172,8 +231,10 @@ def verified_target(args):
     server = database_signature(query)
     if server["database"] != config["db"] or int(server["pg"]) // 10000 != 18:
         raise ValueError("Expected PostgreSQL 18 on the declared database")
-    if cache_fingerprints(str(engine), env) != (server["tier0"], server["highway"]):
-        raise ValueError("Engine and PostgreSQL cache generations differ")
+    actual = cache_fingerprints(str(engine), env)
+    if actual != (server["tier0"], server["highway"]):
+        raise ValueError(f"Engine and PostgreSQL cache generations differ: client {actual}, "
+                         f"server {(server['tier0'], server['highway'])}")
     return config, engine, share, env, conn, query, server
 
 
