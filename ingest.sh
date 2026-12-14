@@ -5,7 +5,7 @@
 #
 #   ./ingest.sh                                  every source in recipes/order
 #   ./ingest.sh open-english-wordnet verbnet     these sources, in the order given
-#   ./ingest.sh --installed [--plan] [SOURCE...]   use the deployed Engine and its release inputs
+#   ./ingest.sh --installed [--plan|--no-load] [SOURCE...]   use the deployed Engine and its release inputs
 #
 # One ingest per database at a time. Only the profiling path writes measurement artifacts.
 set -e
@@ -24,8 +24,8 @@ if [ "${1:-}" = --installed ]; then
   export LAPLACE_CHESS="$share/tier0.chess" LAPLACE_GRAMMARS="$prefix/lib/grammars"
   export LAPLACE_MANIFEST="$share/manifest" LAPLACE_FIRMWARE="$share/firmware/program.firmware" LAPLACE_RECIPES="$share/recipes"
   [ -x "$prefix/bin/laplace" ] && [ -d "$LAPLACE_RECIPES" ] || { echo 'Installed Engine or recipes missing' >&2; exit 1; }
-  plan=0
-  if [ "${1:-}" = --plan ]; then plan=1; shift; fi
+  preview=
+  case ${1:-} in --plan|--no-load) preview=$1; shift ;; esac
   if [ "$#" -eq 0 ]; then
     [ -n "$LAPLACE_SOURCES" ] || { echo 'Name the installed sources or declare LAPLACE_SOURCES' >&2; exit 2; }
     set -f
@@ -44,9 +44,9 @@ if [ "${1:-}" = --installed ]; then
   [ "${#tier0}" = 64 ] && [ "${#highway}" = 64 ] && [ "$identity" = "laplace|t|18|$tier0|$highway" ] ||
     { echo 'Installed admission requires matching local PostgreSQL 18 laplace and Engine artifacts' >&2; exit 1; }
   echo "Installed Engine $(sha256sum "$prefix/bin/laplace") on $(hostname -s) $identity"
-  if [ "$plan" = 1 ]; then
-    echo 'PLAN ONLY. The installed Engine is checking source files. No data is being admitted.'
-    exec "$prefix/bin/laplace" ingest --plan "$@"
+  if [ -n "$preview" ]; then
+    echo "Installed preview $preview. No data is being admitted."
+    exec "$prefix/bin/laplace" ingest "$preview" "$@"
   fi
 fi
 

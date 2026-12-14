@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
 
 
 def inventory(root, sets):
@@ -28,6 +29,14 @@ def inventory(root, sets):
     return files
 
 
+def acquire(operations, fresh, sets):
+    """Run one declared fetch into an empty directory. Never mix editions."""
+    if not sets or any(fresh.iterdir()):
+        raise ValueError("Publisher acquisition needs a selection and an empty directory")
+    subprocess.run(["bash", str(operations / "data.sh"), "fetch", *sets],
+                   env=dict(os.environ, LAPLACE_DATA=str(fresh)), check=True, stdout=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--operations", type=Path, default=Path(__file__).resolve().parents[1])
@@ -48,8 +57,7 @@ def main():
         parser.error("The reference has no files for these sets")
     with tempfile.TemporaryDirectory(dir=args.scratch.resolve(strict=True), prefix="publisher-") as work:
         fresh = Path(work)
-        result = subprocess.run(["bash", str(args.operations / "data.sh"), "fetch", *args.sets],
-                                env=dict(os.environ, LAPLACE_DATA=str(fresh)))
+        acquire(args.operations, fresh, args.sets)
         delivered = roots(fresh)
         if not all(any(root == name or root.startswith(name + "-") for root in delivered) for name in args.sets):
             raise SystemExit("Publisher did not deliver all requested sets")
@@ -58,8 +66,8 @@ def main():
         print(json.dumps(dict(files=len(actual), bytes=sum(size for size, _ in actual.values()),
                               matched=sum(actual[key] == expected.get(key) for key in actual),
                               missing=sorted(expected.keys() - actual.keys()), changed=changed,
-                              extra=sorted(actual.keys() - expected.keys()), fetch_exit=result.returncode)))
-        if result.returncode or not actual or actual != expected:
+                              extra=sorted(actual.keys() - expected.keys()), fetch_exit=0)))
+        if not actual or actual != expected:
             raise SystemExit("Publisher inputs do not reproduce the installed corpus")
 
 

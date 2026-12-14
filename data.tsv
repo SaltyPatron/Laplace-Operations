@@ -1,8 +1,6 @@
 # Every data set the recipes read that a publisher serves, declared once: the set (its directory under $LAPLACE_DATA), how it
 # is fetched, its origin, and where under the set it lands. data.sh fetch pulls each from its origin at the latest, at the
 # machine's own network speed; Laplace-Engine/recipes/*/source names the roots the recipes read them from.
-#   mirror   the publisher's directory, as it serves it (wget -r): into . keeps its path under the set; into a directory
-#            puts the directory's contents there
 #   file     one file: into is the path under the set it lands at (a directory when it ends with /: the origin's own name)
 #   listing  a GitHub contents listing (api.github.com/repos/O/R/contents/PATH): every file of it, into a directory
 #   release  the latest GitHub release (api.github.com/repos/O/R/releases/latest): the asset matching into's pattern;
@@ -19,7 +17,45 @@
 # set	kind	origin	into
 # Unicode 17.0.0, pinned: the version ICU 78 and tier 0 are built from (laplace.env). The recipes and the Engine read it at
 # Public/UCD/latest, the name the publisher's rolling directory has; what is there is 17.0.0, not whatever is latest today.
-UCD	mirror	https://www.unicode.org/Public/17.0.0/	Public/UCD/latest/
+# Use the published archives and explicit companion files. The chart page doesn't link RSIndex.txt.
+UCD	file	https://www.unicode.org/Public/17.0.0/ReadMe.txt	Public/UCD/latest/ReadMe.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/charts/RSIndex.txt	Public/UCD/latest/charts/RSIndex.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/emoji/ReadMe.txt	Public/UCD/latest/emoji/ReadMe.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/emoji/emoji-sequences.txt	Public/UCD/latest/emoji/emoji-sequences.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt	Public/UCD/latest/emoji/emoji-test.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/emoji/emoji-zwj-sequences.txt	Public/UCD/latest/emoji/emoji-zwj-sequences.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/idna/Idna2008.txt	Public/UCD/latest/idna/Idna2008.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/idna/IdnaMappingTable.txt	Public/UCD/latest/idna/IdnaMappingTable.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/idna/IdnaTestV2.txt	Public/UCD/latest/idna/IdnaTestV2.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/idna/ReadMe.txt	Public/UCD/latest/idna/ReadMe.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/linkification/LinkBracket.txt	Public/UCD/latest/linkification/LinkBracket.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/linkification/LinkDetectionTest.txt	Public/UCD/latest/linkification/LinkDetectionTest.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/linkification/LinkEmail.txt	Public/UCD/latest/linkification/LinkEmail.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/linkification/LinkFormattingTest.txt	Public/UCD/latest/linkification/LinkFormattingTest.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/linkification/LinkTerm.txt	Public/UCD/latest/linkification/LinkTerm.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/linkification/ReadMe.txt	Public/UCD/latest/linkification/ReadMe.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/security/IdentifierStatus.txt	Public/UCD/latest/security/IdentifierStatus.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/security/IdentifierType.txt	Public/UCD/latest/security/IdentifierType.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/security/ReadMe.txt	Public/UCD/latest/security/ReadMe.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/security/confusables.txt	Public/UCD/latest/security/confusables.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/security/confusablesSummary.txt	Public/UCD/latest/security/confusablesSummary.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/security/intentional.txt	Public/UCD/latest/security/intentional.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/security/uts39-data-17.0.0.zip	Public/UCD/latest/security/uts39-data-17.0.0.zip
+UCD	file	https://www.unicode.org/Public/17.0.0/uca/CollationTest.zip	Public/UCD/latest/uca/CollationTest.zip
+UCD	file	https://www.unicode.org/Public/17.0.0/uca/ReadMe.txt	Public/UCD/latest/uca/ReadMe.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/uca/allkeys.txt	Public/UCD/latest/uca/allkeys.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/uca/ctt.txt	Public/UCD/latest/uca/ctt.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/uca/decomps.txt	Public/UCD/latest/uca/decomps.txt
+UCD	file	https://www.unicode.org/Public/17.0.0/ucd/UCD.zip	Public/UCD/latest/ucd/UCD.zip
+UCD	file	https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip	Public/UCD/latest/ucd/Unihan.zip
+UCD	file	https://www.unicode.org/Public/17.0.0/ucdxml/ucd.all.flat.zip	Public/UCD/latest/ucdxml/ucd.all.flat.zip
+UCD	file	https://www.unicode.org/Public/17.0.0/ucdxml/ucd.all.grouped.zip	Public/UCD/latest/ucdxml/ucd.all.grouped.zip
+UCD	file	https://www.unicode.org/Public/17.0.0/ucdxml/ucd.nounihan.flat.zip	Public/UCD/latest/ucdxml/ucd.nounihan.flat.zip
+UCD	file	https://www.unicode.org/Public/17.0.0/ucdxml/ucd.nounihan.grouped.zip	Public/UCD/latest/ucdxml/ucd.nounihan.grouped.zip
+UCD	file	https://www.unicode.org/Public/17.0.0/ucdxml/ucd.unihan.flat.zip	Public/UCD/latest/ucdxml/ucd.unihan.flat.zip
+UCD	file	https://www.unicode.org/Public/17.0.0/ucdxml/ucd.unihan.grouped.zip	Public/UCD/latest/ucdxml/ucd.unihan.grouped.zip
+UCD	file	https://www.unicode.org/Public/17.0.0/ucdxml/ucdxml.readme.txt	Public/UCD/latest/ucdxml/ucdxml.readme.txt
+UCD	extract	Public/UCD/latest/ucd/UCD.zip	Public/UCD/latest/ucd/
 UCD	extract	Public/UCD/latest/ucdxml/ucd.all.flat.zip	Public/UCD/latest/ucdxml/
 UCD	extract	Public/UCD/latest/ucdxml/ucd.unihan.flat.zip	Public/UCD/latest/ucdxml/
 UCD	extract	Public/UCD/latest/ucd/Unihan.zip	Public/UCD/latest/ucd/
@@ -43,8 +79,8 @@ CILI	git	https://github.com/globalwordnet/cili	.@a895d7ecb18019dda3443f98901e59d
 PropBank	git	https://github.com/propbank/propbank-frames	propbank-frames/@c66e0ccf28b53f00051b187db83e937b5bee2e32
 VerbNet	git	https://github.com/cu-clear/verbnet	verbnet-cu-clear/@ae8e9cfdc2c0d3414b748763612f1a0a34194cc1
 SemLink	git	https://github.com/cu-clear/semlink	semlink-cu-clear/@2636bf5a4ae9c93b669a1184a8aaae9ca21552d3
-# the validator data: the data folder of UniversalDependencies/tools at 10ce40cf, the inventor's decision of 2026-10-06 (Laplace #1732, docs/plan/DATASET_ESTATE_MODERNIZATION.md)
-UD-Tools	git	https://github.com/UniversalDependencies/tools	tools/@10ce40cf8a577714e51cf56b443dd4c2c6d55f91
+# Validator and documentation commits are the upstream r2.19 tags.
+UD-Tools	git	https://github.com/UniversalDependencies/tools	tools/@c616a8ce0e2a54af6864157bd747db640cbb281e
 Wordnet	archive	https://wordnetcode.princeton.edu/3.0/WordNet-3.0.tar.gz	.
 # FrameNet 1.7 as NLTK redistributes it (CC BY 3.0 per NLTK's index; Berkeley FrameNet's own release is on request); VerbAtlas 1.1.0 as
 # its publisher serves it (CC BY-NC-SA 4.0: the download page asks the licence be accepted; LICENSES.txt is in the archive)
@@ -69,11 +105,9 @@ Tatoeba	once	https://downloads.tatoeba.org/exports/users_sentences.csv	users_sen
 # host with none takes the current one; the record says which. The recipes match raw-wiktextract-data* and kaikki.org-dictionary-*.jsonl.
 Wiktionary	once	https://kaikki.org/dictionary/raw-wiktextract-data.jsonl.gz	raw-wiktextract-data*.jsonl.gz
 Wiktionary	once	https://kaikki.org/dictionary/English/kaikki.org-dictionary-English.jsonl	kaikki.org-dictionary-English*.jsonl
-# Universal Dependencies 2.18, pinned: the release LINDAT/CLARIAH holds (hdl.handle.net/11234/1-6149): the treebanks (684,056,893 bytes, MD5
-# e9bfd544…, as docs/plan/DATASET_ESTATE_MODERNIZATION.md records); the documentation pages are UniversalDependencies/docs, branch pages-source
-# (the same decision), pinned at a commit, landing at UD-Docs/docs-pages-source where the recipe reads them
-UD-Treebanks	archive	https://lindat.mff.cuni.cz/repository/server/api/core/bitstreams/d91b1ffc-fc31-41a0-bd8f-3b876864a1d5/content	ud-treebanks-v2.18.tgz
-UD-Docs	git	https://github.com/UniversalDependencies/docs	docs-pages-source/@692cb759d65bb6d3448b1a284cddbbe8b28d2118
+# UD 2.19, https://hdl.handle.net/11234/1-6316. Publisher checksum in archive-checks.tsv.
+UD-Treebanks	archive	https://lindat.mff.cuni.cz/repository/server/api/core/bitstreams/134bd6d1-32cc-46f8-97f8-3dd2974c64f0/content	ud-treebanks-v2.19.tgz
+UD-Docs	git	https://github.com/UniversalDependencies/docs	docs-pages-source/@c79f48f3047f7782a3203e139c1163077364dd15
 # The benchmark fixtures the monorepo's suites read (benchmark-evidence.yml: moby_path): Moby-Dick from Project Gutenberg, eBook 2701, the
 # plain-text UTF-8 file as the publisher serves it (sha256 b5e88b71a1cda068…), landing at the path the workflow names
 test-data	file	https://www.gutenberg.org/cache/epub/2701/pg2701.txt	text/moby_dick.txt

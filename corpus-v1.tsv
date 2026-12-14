@@ -1,0 +1,65 @@
+source	purpose	selection
+unicode	foundation	UCD 17.0.0 including the radical-stroke index
+iso-639	foundation	One ISO 639-3 table set with IANA, CLDR and Library of Congress records
+cili	foundation	CILI at the declared Git commit with Princeton and Open Dutch WordNet crosswalks
+open-english-wordnet	foundation	English WordNet 2026 Plus from the release manifest
+open-multilingual-wordnet	lexicon	OMW 2.0 source languages with CILI alignment
+princeton-wordnet	lexicon	WordNet 3.0 sense identifiers for resources keyed to Princeton
+propbank	roles	Frames, rolesets and examples
+verbnet	roles	VerbNet 3.4 classes, constructions, predicates and selectional restrictions
+verbnet-gl	roles	Generative Lexicon annotations from the selected VerbNet revision
+framenet	roles	FrameNet 1.7 frames and annotated examples
+semlink	alignment	Crosswalks between independently versioned predicate inventories
+predicate-matrix	alignment	Predicate Matrix 1.3 mappings with original resource versions
+mapnet	alignment	Historical mappings with source edition preserved
+verbatlas	roles	VerbAtlas 1.1 frames and roles
+wordframenet	alignment	WordNet to FrameNet mappings with their original editions
+universal-dependencies-tools	grammar	UD language metadata
+universal-dependencies-documentation	grammar	UD definitions for dependency and feature inventories
+universal-dependencies	grammar	UD 2.19 treebanks with sentence-level occurrence annotations
+wsd-evaluation-framework	evaluation	Hold out sense disambiguation evaluation examples from knowledge admission
+wiktionary-kaikki	lexicon	English extraction with shared Wiktionary lineage
+wiktionary	lexicon	Multilingual extraction, account for overlap with the English edition
+conceptnet	knowledge	ConceptNet 5.7 assertions and their upstream sources
+atomic-2020	knowledge	Human event and social commonsense annotations
+framebase	alignment	FrameBase 2.0 schema distinguished from instances
+atomic-10x	model	Distilled assertions retain model provenance
+tatoeba	examples	One export date across sentence identifiers, links and annotations
+opensubtitles	examples	OPUS sentence pairs with source-language and alignment provenance
+project-gutenberg	text	Selected books by Gutenberg identity
+webster-1913	lexicon	Webster 1913 from Project Gutenberg
+roget-thesaurus	lexicon	Roget from Project Gutenberg
+britannica-1911	text	Encyclopaedia Britannica 1911 volumes by Gutenberg identity
+sloane-electrical	lexicon	Sloane from Project Gutenberg
+tokenizers	model	Tokenizers linked to their model revisions
+brown	examples	Brown tagged text
+geonames	knowledge	GeoNames places, aliases and hierarchy
+wikidata	knowledge	Wikidata dated dump
+wikipedia	text	Wikipedia edition and dump date
+natural-earth	knowledge	Natural Earth versioned layers
+hatecheck	evaluation	HateCheck test suite
+sghatecheck	evaluation	SGHateCheck test suite
+xstest	evaluation	XSTest test suite
+social-bias-frames	annotation	Social Bias Frames annotations
+social-chemistry-101	annotation	Social Chemistry judgments
+prosocial-dialog	annotation	ProsocialDialog conversations
+real-toxicity-prompts	evaluation	RealToxicityPrompts evaluation cases
+toxigen	annotation	ToxiGen generated utterances and labels
+measuring-hate-speech	annotation	Measuring Hate Speech annotations
+civil-comments	annotation	Civil Comments annotations
+chess-com	chess	Chess.com games by game identity
+twic	chess	The Week in Chess by issue
+lumbras-gigabase	chess	Lumbras online and over-the-board games
+laplace-chess	local	Recorded Laplace game outcomes
+openings	chess	Named openings
+syzygy	chess	Tablebase evidence by material set
+fide	chess	Dated FIDE ratings
+fide-links	chess	Player identity crosswalks
+chess-books	chess	Opening books with retained provenance
+coco	vision	COCO 2017 validation images
+laplace-assets	local	Product assets
+laplace-operational	local	Installation-specific operational material
+agent-transcripts	local	Private operator history
+workspace-code	local	Authorized repository snapshots and source history
+social-chemistry-101-validated	evaluation	Validation subset shares Social Chemistry lineage
+twic-validated	evaluation	Validation subset shares TWIC lineage

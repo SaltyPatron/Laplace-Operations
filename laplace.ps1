@@ -1,4 +1,4 @@
-﻿#Requires -Version 7
+#Requires -Version 7
 <#
 .SYNOPSIS
 Operate the installed Laplace application through its delivery workflows.
@@ -35,7 +35,9 @@ param(
     [string]$Check,
     [switch]$List,
     [switch]$Installed,
-    [ValidateSet('acquire','release','status','inspect','plan','ingest')][string]$CloudAction,
+    [ValidateSet('acquire','release','status','inspect','plan','ingest','pin','provision-disk')][string]$CloudAction,
+    [ValidateNotNullOrEmpty()][string]$Snapshot,
+    [ValidateNotNullOrEmpty()][string]$Bucket,
     [ValidateRange(1,360)][int]$Minutes,
     [ValidatePattern('^[a-f0-9]{32}$')][string]$Lease,
     [ValidateSet('status','verify')][string]$ClientOperation = 'status',
@@ -95,7 +97,9 @@ Laplace Operator & Developer CLI (laplace-ops) — canonical database: 'laplace'
 EVERYDAY COMMANDS
   laplace-ops inventory [-Json]       Inspect checkout references, workflows and acceptance coverage offline
   laplace-ops inventory -Published    Compare worktrees and branches with GitHub via gh (also accepts -Json)
-  laplace-ops cloud status | inspect | plan | ingest
+  laplace-ops cloud status | inspect | provision-disk
+  laplace-ops cloud pin -Bucket <regional-bucket-name> -Snapshot <new.json>
+  laplace-ops cloud plan | inspect | ingest [-Snapshot <pinned.json>]
   laplace-ops cloud acquire [-Minutes 30] | release -Lease <id>
   laplace-ops unify                   Verify CLI, IIS, UCI, PostgreSQL, and live HTTPS all target 'laplace'
   laplace-ops sources [-Json]         List installed ingest sources, aliases, and file locations
@@ -132,7 +136,7 @@ ADVANCED / LOCAL DEVELOPMENT (http://localhost:5187 & https://dev.hartonomous.co
 if ($Published -and $Operation -ne 'inventory') { throw '-Published applies only to inventory' }
 if ($Operation -in 'inventory','cloud') {
     $allowed=@('Operation','RemainingArgs')
-    if ($Operation -eq 'cloud') { $allowed+=@('CloudAction','Minutes','Lease') } else { $allowed+=@('Json','Published') }
+    if ($Operation -eq 'cloud') { $allowed+=@('CloudAction','Minutes','Lease','Snapshot','Bucket') } else { $allowed+=@('Json','Published') }
     foreach ($option in $PSBoundParameters.Keys) {
         if ($option -notin $allowed) { throw "$option is not valid for $Operation" }
     }
@@ -146,11 +150,11 @@ if ($Operation -in 'inventory','cloud') {
     }
     if (!$CloudAction -or $RemainingArgs.Count -gt 1) { throw 'Select one cloud action' }
     $options=@{Action=$CloudAction}
-    foreach ($option in 'Minutes','Lease') { if ($PSBoundParameters.ContainsKey($option)) { $options[$option]=$PSBoundParameters[$option] } }
+    foreach ($option in 'Minutes','Lease','Snapshot','Bucket') { if ($PSBoundParameters.ContainsKey($option)) { $options[$option]=$PSBoundParameters[$option] } }
     & "$PSScriptRoot/cloud/operator.ps1" @options
     exit $LASTEXITCODE
 }
-if ($CloudAction -or $Minutes -or $Lease) { throw 'CloudAction, Minutes and Lease apply to cloud only' }
+if ($CloudAction -or $Minutes -or $Lease -or $Bucket -or $Snapshot) { throw 'CloudAction, Minutes, Lease, Bucket and Snapshot apply to cloud only' }
 $desktopOperations = @('prepare','build','test','run','start','stop','logs','configure-development','enroll-development','db','restart-iis','repair-postgres','clients','unify','storage','ingest','seed','sources','data')
 if (-not $PSBoundParameters.ContainsKey('Target')) {
     $Target = if ($Operation -in $desktopOperations) { 'desktop' } else { 'staging' }

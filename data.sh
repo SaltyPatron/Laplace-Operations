@@ -16,19 +16,20 @@ op=${1:-status}; shift || true; manifest=$here/data.tsv; recipes=$LAPLACE_SRC/La
 rows(){ grep -v '^#' "$manifest" | grep .; }
 sets(){ rows | cut -f1 | sed 's/-{edition}$/-*/' | sort -u; }                   # a release set's directory carries its edition
 get(){ curl -fsSL --retry 3 -R --create-dirs -o "$2" ${3:+-z "$3"} "$1"; }     # -R: the publisher's time; -z: only when newer
-urls(){ sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p"; }                          # the download URLs of a GitHub listing or release
+urls(){ python3 -c '
+import json,sys
+key=sys.argv[1]
+rows=json.load(sys.stdin)
+if key=="browser_download_url": rows=rows["assets"]
+for row in rows:
+    url=row.get(key)
+    if url and url.startswith("https://") and not any(c.isspace() for c in url): print(url)
+' "$1"; }
 landed(){ local set=$1; shift; mkdir -p "$LAPLACE_DATA/$set"; { [ ! -f "$LAPLACE_DATA/$set/.landed" ] || cat "$LAPLACE_DATA/$set/.landed"; printf '%s\n' "$@"; } | grep . | sort -u > "$LAPLACE_DATA/$set/.landed.new"; mv -f "$LAPLACE_DATA/$set/.landed.new" "$LAPLACE_DATA/$set/.landed"; }
 top(){ local p=${1#./}; p=${p%%/*}; printf '%s' "$p"; }                          # the first component of a path under the set
 land(){ local set=$1 into=$2 name=$3; case $into in */) echo "$LAPLACE_DATA/$set/${into#./}$name" ;; .) echo "$LAPLACE_DATA/$set" ;; *) echo "$LAPLACE_DATA/$set/$into" ;; esac; }
 fetch_row(){ local set=$1 kind=$2 origin=$3 into=$4 dest
   case $kind in
-    mirror) if [ "$into" = . ]; then dest=$LAPLACE_DATA/$set; cut=0                   # the publisher's path kept under the set
-            else dest=$LAPLACE_DATA/$set/${into%/}; p=${origin#*://*/}; cut=$(printf '%s' "${p%/}" | tr -cd / | wc -c); cut=$((cut + 1)); fi   # the directory itself lands at into
-            mkdir -p "$dest"
-            wget -q -r -np -nH --cut-dirs="$cut" -N -R 'index.html*' -P "$dest" "$origin" || [ $? = 8 ]   # 8: a file the server would not give; the rest came
-            rm -f "$dest/robots.txt"                                             # wget's, read to obey it; not the publisher's data
-            if [ "$into" = . ]; then landed "$set" '*'; else landed "$set" "$(top "$into")"; fi
-            printf '  %-28s %s files from %s\n' "$set" "$(find "$dest" -type f | wc -l)" "$origin" ;;
     file)   dest=$(land "$set" "$into" "${origin##*/}"); get "$origin" "$dest" "$([ -f "$dest" ] && echo "$dest")" || return 1; landed "$set" "$(top "${dest#"$LAPLACE_DATA/$set/"}")"
             printf '  %-28s %s\n' "$set" "${dest#"$LAPLACE_DATA"/}" ;;
     once)   # a publisher that keeps only its current file (a dump replaced in place): a host that holds one already keeps it, so what
@@ -45,11 +46,14 @@ fetch_row(){ local set=$1 kind=$2 origin=$3 into=$4 dest
                 *) get "$origin" "$LAPLACE_DATA/$set/$name" || return 1; landed "$set" "$name" ;;
               esac
               printf '  %-28s %s, the publisher'"'"'s current file\n' "$set" "$name"; fi ;;
-    listing) local u; for u in $(curl -fsSL "$origin" | urls download_url); do
+    listing) local u listing; listing=$(curl -fsSL --retry 3 "$origin" | urls download_url)
+            [[ -n "$listing" ]] || { echo "No files in $origin" >&2; return 1; }
+            for u in $listing; do
               dest=$(land "$set" "$into" "${u##*/}"); get "$u" "$dest" "$([ -f "$dest" ] && echo "$dest")"; done; landed "$set" "$(top "$into")"
             printf '  %-28s %s: %s files from %s\n' "$set" "${into%/}" "$(ls "$LAPLACE_DATA/$set/${into%/}" | wc -l)" "$origin" ;;
     release) local u name edition pre=${into%%\**}
-            u=$(curl -fsSL "$origin" | urls browser_download_url | while read -r x; do case ${x##*/} in $into) echo "$x"; break ;; esac; done)
+            u=$(curl -fsSL --retry 3 "$origin" | urls browser_download_url | while read -r x; do case ${x##*/} in $into) echo "$x" ;; esac; done)
+            [[ "$u" != *$'\n'* ]] || { echo "Ambiguous release asset $into" >&2; return 1; }
             [ -n "$u" ] || { echo "  $set: no asset of the latest release matches $into"; return 1; }
             name=${u##*/}; edition=${name#"$pre"}; edition=${edition%%.*}; set=${set//\{edition\}/$edition}   # the name after the pattern's prefix, before its extension
             dest=$LAPLACE_DATA/$set/$name; get "$u" "$dest" "$([ -f "$dest" ] && echo "$dest")"; landed "$set" "$name"
@@ -67,12 +71,19 @@ fetch_row(){ local set=$1 kind=$2 origin=$3 into=$4 dest
             [ "$into" = . ] || { dest=$dest/${into%/}; mkdir -p "$dest"; }
             f=$LAPLACE_DATA/$set/.archive/$name
             get "$origin" "$f" "$([ -f "$f" ] && echo "$f")"
+            if [ -f "$here/archive-checks.tsv" ]; then
+              while IFS=$'\t' read -r dataset path bytes checksum; do
+                [[ "$dataset" == "$set" && "$path" == "$name" ]] || continue
+                [[ $(stat -c %s "$f") == "$bytes" && $(md5sum < "$f" | cut -d' ' -f1) == "$checksum" ]] ||
+                  { echo "Publisher archive mismatch: $name" >&2; return 1; }
+              done < "$here/archive-checks.tsv"
+            fi
             case $f in *.tar.gz|*.tgz) tar xzf "$f" -C "$dest"; members=$(tar tzf "$f") ;; *.tar.bz2) tar xjf "$f" -C "$dest"; members=$(tar tjf "$f") ;;
                        *.zip) unzip -q -o -DD "$f" -d "$dest"; members=$(unzip -Z1 "$f") ;; *) echo "  $set: $f is not an archive data.sh opens"; return 1 ;; esac
             if [ "$into" = . ]; then landed "$set" $(printf '%s\n' "$members" | sed 's|^\./||; s|/.*||' | sort -u); else landed "$set" "$(top "$into")"; fi
             printf '  %-28s %s opened\n' "$set" "$name" ;;
     extract) dest=$LAPLACE_DATA/$set/${into%/}; mkdir -p "$dest"
-            unzip -q -o -DD "$LAPLACE_DATA/$set/$origin" -d "$dest"          # the publisher's archive, opened beside itself
+            python3 -m zipfile -e "$LAPLACE_DATA/$set/$origin" "$dest"          # the publisher's archive, opened beside itself
             landed "$set" "$(top "$into")"
             printf '  %-28s %s opened into %s\n' "$set" "${origin##*/}" "${into%/}" ;;
     held)   # declared, not fetched: what it came from is recorded; whether it is here is said, and nothing is brought
@@ -83,12 +94,37 @@ fetch_row(){ local set=$1 kind=$2 origin=$3 into=$4 dest
   esac; }
 case $op in
   fetch)
-    mkdir -p "$LAPLACE_DATA"; bad=0; want=" $* "
+    mkdir -p "$LAPLACE_DATA"
+    # Validate the full selection before doing any I/O. A conditional function call
+    # suppresses errexit throughout its body, including failed git and unzip commands.
+    for requested in "$@"; do
+      rows | cut -f1 | sed 's/-{edition}$//' | grep -Fx -- "${requested%-\{edition\}}" >/dev/null ||
+        { echo "Unknown data set: $requested" >&2; exit 2; }
+    done
+    count=0 failed=0
     while IFS=$'\t' read -r set kind origin into; do
-      [ -z "$*" ] || case $want in *" ${set%-\{edition\}} "*|*" $set "*) ;; *) continue ;; esac
-      fetch_row "$set" "$kind" "$origin" "$into" || { bad=$((bad + 1)); printf '  %-28s NOT FETCHED %s\n' "$set" "$origin"; }
+      if (( $# )); then
+        selected=0
+        for requested in "$@"; do
+          if [[ "${requested%-\{edition\}}" == "${set%-\{edition\}}" ]]; then selected=1; fi
+        done
+        ((selected)) || continue
+      fi
+      # Let unrelated declarations finish. Each row must run with its own
+      # errexit, even when the parent needs its exit status.
+      set +e
+      ( set -e; fetch_row "$set" "$kind" "$origin" "$into" )
+      status=$?
+      set -e
+      if ((status)); then
+        printf 'data: failed %s %s (%d)\n' "$set" "$into" "$status" >&2
+        failed=$((failed+1))
+      else
+        count=$((count+1))
+      fi
     done < <(rows)
-    echo "data: $(rows | wc -l) declared, $bad not fetched, under $LAPLACE_DATA"; [ "$bad" = 0 ] ;;
+    echo "data: $count declarations completed, $failed failed under $LAPLACE_DATA"
+    (( count > 0 && failed == 0 )) ;;
   status)
     bad=0
     for s in $(sets); do
