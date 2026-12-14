@@ -1,0 +1,30 @@
+# Deployment verification identities
+
+Use a distinct OpenBao AppRole for each verification workload and a unique environment name for each installation. The issuer authenticates the AppRole entity. The API reads the workspace grant from its protected policy on each request, including MCP session reuse. Store the policy outside the release directory and restrict writes to the installation administrator.
+
+## Enrollment
+
+1. Choose an existing verification workspace. Check the selected deployment and its workspace registry before granting access. Enrollment does not create or check a billing account.
+2. Enroll the AppRole using the site's existing credential mechanism and log in once so the identity alias exists. On Windows the client uses the enrolled development identity and DPAPI. On Linux use the verifier account's private AppRole file at `/etc/laplace/verification-approle.json` or set `LAPLACE_VERIFICATION_APPROLE` to its absolute path. Restrict it to the verifier account with mode 0600. The application server needs only the public policy.
+3. From the authorized identity administrator's session, set `BAO_ADDR` to the trusted HTTPS origin. Confirm the discovery document under `/v1/identity/oidc` has the corresponding issuer and reachable keys. The administrator needs to look up the AppRole alias and reconcile the dedicated signing key, OIDC role, ACL and identity group. The verifier needs read access only to the resulting role's token endpoint and permission to revoke its login session.
+4. Use the policy path `state/workloads.json` under the IIS installation directory, or `/etc/laplace/workloads.json` on Linux. The Linux API and verifier can select the same protected file with `LAPLACE_WORKLOAD_POLICY_FILE`. Keep the same environment name and policy through upgrades. Run the command below using the site's actual values, including a reviewed UTC grant expiry.
+
+```sh
+python3 secrets/workload-identity.py --policy "$POLICY" --environment "$SITE" \
+  --approle "$ROLE" --workspace "$WORKSPACE" --owner "$OWNER" --expires "$EXPIRY" \
+  --scope runtime.read --scope explore.read
+```
+
+`runtime.read` covers substrate counts, the operation catalog, native storage proof, decomposition and controller status. Add `explore.read` for installed browser inspection. Add `mcp.read` only for workloads that use the hosted MCP read tools. The service rejects explicit quote consumption, administrative changes and writes. Existing entitlement gates still apply.
+
+Reconciliation keeps the principal ID and replaces its scope selection. The enrollment command modifies OpenBao and the specified policy file. Distribute the resulting policy to the corresponding installation using its protected configuration channel if the command runs elsewhere. Do this before enabling publication. The desktop installer and release scripts check the verification credential before cutover.
+
+## Verification and withdrawal
+
+The client obtains a fresh signed assertion for each check and closes its OpenBao session. Assertions last up to ten minutes. An explicit `LAPLACE_VERIFICATION_TOKEN` or existing `LAPLACE_API_KEY` selects that credential. Supplying both is an error. The operator token is never exchanged for a billing key. Confirm the workload label and tenant through `/v1/auth/me`, and check the principal ID, environment, scopes and expiry in `/v1/access`.
+
+Run `python3 secrets/workload-identity.py --policy "$POLICY" --revoke "$PRINCIPAL_ID"` against the active policy on every affected API replica. The next request must be denied, including a previously open MCP session. This disables the Laplace grant. For credential compromise, separately revoke the AppRole enrollment through OpenBao. An intentional return to service requires `--reactivate`. Protect restored policies against reintroducing retired grants.
+
+## Test without modifying site access
+
+Build the API tests in Release, then run `python3 tests/workload-identity.py --api`. The test starts a separate loopback OpenBao server with ephemeral state, verifies enrollment and withdrawal, and exercises the assertion in an ASP.NET test host. Set `LAPLACE_TEST_READONLY_DB` to an authorized populated substrate connection and select its matching `LAPLACE_TIER0` for counts, storage proof and decomposition. The test forces read-only SQL. Installed IIS, Linux service, browser and production checks remain separate.

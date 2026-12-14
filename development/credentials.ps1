@@ -157,6 +157,27 @@ function New-DevelopmentBaoSession($Config) {
     $response.auth.client_token
 }
 
+function Get-DevelopmentWorkloadAssertion($Config,[string]$PolicyFile) {
+    if(-not (Test-Path -LiteralPath $PolicyFile -PathType Leaf)){
+        throw 'Workload policy missing. Enroll this installation with secrets/workload-identity.py.'
+    }
+    $policy=Get-Content -LiteralPath $PolicyFile -Raw|ConvertFrom-Json
+    if($policy.issuer -cne ((Get-DevelopmentBaoAddress $Config)+'/v1/identity/oidc') -or
+       $policy.role -cnotmatch '^laplace-[a-zA-Z0-9._-]+-verify$'){
+        throw 'Workload policy and enrolled OpenBao installation disagree.'
+    }
+    $session=New-DevelopmentBaoSession $Config
+    try {
+        $assertion=(Invoke-DevelopmentBao $Config GET ('identity/oidc/token/'+$policy.role) $session).data.token
+        if($assertion -cnotmatch '^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$'){
+            throw 'OpenBao did not issue a signed workload assertion.'
+        }
+        return $assertion
+    } finally {
+        $null=Invoke-DevelopmentBao $Config POST 'auth/token/revoke-self' $session @{}
+    }
+}
+
 function Get-DevelopmentSecrets($Config) {
     $paths = Get-DevelopmentSecretPaths $Config
     $records = @{}
