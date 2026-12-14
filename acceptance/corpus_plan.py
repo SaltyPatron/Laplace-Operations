@@ -56,9 +56,16 @@ def check_order(rows, sources):
         raise ValueError(f"Unclassified sources: {sorted(set(sources) - known)}")
 
 
-def summarize(lines, names):
-    result = {name: {"status": "unreported", "recipes": {}, "uncovered": 0} for name in names}
+def summarize(lines, names, *, root=None, include_paths=False):
+    """Preserve Engine selection, explicit omissions and unsupported files separately."""
+    result = {name: dict(status="unreported", recipes={}, uncovered=0, omitted=0,
+                         uncovered_extensions={}, omitted_extensions={}) for name in names}
     current = None
+    def relative(path):
+        # The Engine quotes tabs and backslashes in file lines. Keep that encoding
+        # and never send an absolute machine path in the file inventory.
+        base = str(root).rstrip("/") + "/" if root else ""
+        return path[len(base):] if base and path.startswith(base) else Path(path).name
     for line in lines:
         header = re.fullmatch(r"laplace ingest\s+plan\s+([a-z0-9-]+)", line.strip())
         if header:
@@ -70,11 +77,26 @@ def summarize(lines, names):
             if state[2] != "planned":
                 result[state[1]]["detail"] = line[state.end():].strip()
         if current is not None:
+            multiple = re.search(r"its root matches (\d+) directories: it takes the last by name, (.+)$", line)
+            if multiple:
+                current["root_matches"] = int(multiple[1])
+                current["selected_root"] = relative(multiple[2])
             recipe = re.fullmatch(r"\s+([\w.-]+)\s+(\d+) files?\s*", line)
             if recipe:
-                current["recipes"][recipe[1]] = int(recipe[2])
-            if line.startswith("uncovered\t"):
-                current["uncovered"] += 1
+                key = recipe[1]
+                current["recipes"][key] = current["recipes"].get(key, 0) + int(recipe[2])
+            category, sep, path = line.rstrip("\r\n").partition("\t")
+            if sep and category in ("uncovered", "omitted"):
+                current[category] += 1
+                by_suffix = current[category + "_extensions"]
+                suffix = Path(path).suffix or "(none)"
+                by_suffix[suffix] = by_suffix.get(suffix, 0) + 1
+                if include_paths:
+                    current.setdefault(category + "_paths", []).append(relative(path))
+    for entry in result.values():
+        entry["selected_files"] = sum(entry["recipes"].values())
+        for category in ("uncovered", "omitted"):
+            entry.get(category + "_paths", []).sort()
     return result
 
 
@@ -147,10 +169,10 @@ def report(args, work):
         raise ValueError("No such public source in this selection")
     with inputs as root:
         env["LAPLACE_DATA"] = str(root)
-        return inspect(revision, env, cmd, names, sources, args, root, public)
+        return inspect(revision, env, cmd, names, sources, args, root, public, rows)
 
 
-def inspect(revision, env, cmd, names, sources, args, root, public):
+def inspect(revision, env, cmd, names, sources, args, root, public, rows):
     if args.inspect:
         paths = [root / name for name in args.inspect]
         allowed = root.resolve()
@@ -167,10 +189,14 @@ def inspect(revision, env, cmd, names, sources, args, root, public):
     names = [name for name in public if name in required]
     with subprocess.Popen([*cmd, "--plan", "-j", "1", *names], env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1) as process:
-        result = summarize(process.stdout, names)
+        result = summarize(process.stdout, names, root=root, include_paths=args.file_decisions)
+    for name, entry in result.items():
+        entry["after"] = sources[name]["after"]
+        entry["reads"] = sources[name]["reads"]
+    selections = {row["source"]: row for row in rows if row["source"] in result}
     print(json.dumps(dict(host=args.host, candidate=args.candidate, release=revision,
                           catalog=len(sources), plan_exit=process.returncode, missing_dependencies=missing,
-                          planned=result), indent=2))
+                          planned=result, selections=selections), indent=2))
     return process.returncode or int(bool(missing) or any(row["status"] != "planned" for row in result.values()))
 
 
@@ -186,8 +212,11 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--select", nargs="+", help="Plan a source subset in dependency order")
     group.add_argument("--inspect", nargs="+", help="Exercise relative corpus files with --no-load")
+    parser.add_argument("--file-decisions", action="store_true", help="Include source-relative omitted and unsupported file paths")
     parser.add_argument("--threads", type=int, default=1)
     args = parser.parse_args()
+    if args.inspect and args.file_decisions:
+        parser.error("--file-decisions applies only to a plan")
     if args.native_base != "HEAD" and not args.candidate:
         parser.error("--native-base requires --candidate")
     if args.threads < 1 or (not args.inspect and args.threads != 1):
@@ -223,6 +252,8 @@ if __name__ == "__main__":
                               ["recipes/iso-639/source", "recipes/wiktionary/source", "recipes/wn-lmf.recipe",
                                "recipes/conceptnet/source", "recipes/tatoeba/source", "recipes/wsd-evaluation-framework/source"]))
         argv.append("--candidate")
+    if args.file_decisions:
+        argv.append("--file-decisions")
     if args.select:
         argv.extend(["--select", *args.select])
     if args.inspect:

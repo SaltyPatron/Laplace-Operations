@@ -3,6 +3,7 @@ import argparse
 from collections import defaultdict
 import json
 from pathlib import Path
+import re
 
 
 def outcome(case):
@@ -43,7 +44,8 @@ def stages(case):
     roles = case["occurrences"]
     binding = case.get("binding") or {}
     yield "decomposition", [fields(o, "index", "id", "tier", "offset", "length", "sentence") for o in roles]
-    yield "resolution", [fields(o, "role_id", "role_claim", "role_confidence", "weight", "salience") for o in roles]
+    yield "frequency", [fields(o, "exact_probed", "exact_df", "claim_saturated", "info_bits", "salience") for o in roles]
+    yield "resolution", [fields(o, "role_id", "role_claim", "role_confidence", "weight") for o in roles]
     yield "focus", fields(binding, "focus", "focus_claim", "clauses")
     yield "analysis", fields(binding, "parsed", "analyses")
     yield "frames", fields(binding, "senses", "slots", "predicates", "templates", "premises", "questions")
@@ -103,6 +105,8 @@ def analyze(records, plan=None):
     if plan and (inputs["host"].lower() != plan["host"].lower() or not revision or
                  revision != plan["release"] or plan.get("candidate")):
         raise ValueError("Planning and inference must use the same installed host and revision")
+    if plan and any(catalog.get(name) != selected for name, selected in plan.get("selections", {}).items()):
+        raise ValueError("Planning and inference used different corpus selections")
     table = {}
     for name in sorted(set(catalog) | {v["source"] for v in sources.values()}):
         registered = sorted(k for k, row in sources.items() if row["source"] == name)
@@ -160,11 +164,86 @@ def analyze(records, plan=None):
                 reproduced=repeated, sources=table, trials=results)
 
 
+def validate_scope(scope):
+    """Only send public recipe identifiers and witness/lineage handles to the other installation."""
+    if set(scope) != {"schema", "witnesses"} or scope["schema"] != "laplace.witness-scope/v1":
+        raise ValueError("Unknown witness scope")
+    rows = scope["witnesses"]
+    if not isinstance(rows, dict) or not rows:
+        raise ValueError("No common witnesses")
+    for witness, row in rows.items():
+        if (not isinstance(row, dict) or set(row) != {"source", "lineage"} or
+                not re.fullmatch("[0-9a-f]{32}", witness) or
+                not re.fullmatch("[0-9a-f]{32}", row["lineage"]) or
+                not re.fullmatch("[a-z0-9-]+", row["source"])):
+            raise ValueError("Invalid scope entry")
+    return rows
+
+
+def common_scope(left, right):
+    """Intersect the baselines, never implicitly broaden an earlier selection."""
+    for records in (left, right):
+        analyze(records)
+    a, b = left[0]["sources"], right[0]["sources"]
+    ids = sorted(set(left[1]["scope"]) & set(right[1]["scope"]))
+    if any(a[key] != b[key] for key in ids):
+        raise ValueError("The same witness has conflicting source or lineage metadata")
+    scope = dict(schema="laplace.witness-scope/v1", witnesses={key: a[key] for key in ids})
+    validate_scope(scope)
+    return scope
+
+
+def compare_installed(left, right):
+    """Compare actual decisions. Physical paths and global frequencies can differ even with shared testimony."""
+    common = common_scope(left, right)["witnesses"]
+    a, b = left[0], right[0]
+    for key in ("suite", "case_numbers", "seed", "firmware", "highway"):
+        if a.get(key) is None or a[key] != b.get(key):
+            raise ValueError(f"Different or missing input: {key}")
+    for key in ("Laplace-Engine", "Laplace-Native"):
+        rev = (a.get("revisions") or {}).get(key)
+        if not rev or rev != (b.get("revisions") or {}).get(key):
+            raise ValueError(f"Different or missing revision: {key}")
+    for key in ("tier0", "highway", "extension", "pg"):
+        if not a["server"].get(key) or a["server"][key] != b["server"][key]:
+            raise ValueError(f"Different server input: {key}")
+    if len(left) != len(right):
+        raise ValueError("Different trial counts")
+    trials = []
+    for x, y in zip(left[1:], right[1:]):
+        if x["event"] not in ("baseline", "omit", "repeat") or (x["event"], x["omit"]) != (y["event"], y["omit"]):
+            raise ValueError("Expected matching complete scoped trials")
+        if x["scope"] != y["scope"] or not set(x["scope"]).issubset(common):
+            raise ValueError("Witness populations differ. Run both clients with the common scope.")
+        if [c["policy"] for c in x["cases"]] != [c["policy"] for c in y["cases"]]:
+            raise ValueError("Effective turn policies differ")
+        changes = delta(a["case_numbers"], x["cases"], y["cases"], x["scope"], y["scope"], common)
+        trials.append(dict(kind=x["event"], omit=x["omit"], cases=changes,
+                           matching_text=sum(not c["output_changed"] for c in changes),
+                           matching_recorded_stages=sum(c["first_difference"] is None for c in changes)))
+    return dict(hosts=[a["host"], b["host"]], revision=a["revisions"]["Laplace-Engine"],
+                scope=common, trials=trials)
+
+
+def read_records(path):
+    with path.open(encoding="utf-8") as stream:
+        return [json.loads(line) for line in stream]
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("receipts", type=Path, help="JSONL from corpus_effect.py")
-    parser.add_argument("--plan", type=Path, help="Matching installed output from corpus_plan.py")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--plan", type=Path, help="Matching installed output from corpus_plan.py")
+    mode.add_argument("--common-scope", type=Path, help="Second receipt set to intersect for --scope-file")
+    mode.add_argument("--compare", type=Path, help="Second receipt set from the same scoped trials")
     args = parser.parse_args()
-    plan = json.loads(args.plan.read_text(encoding="utf-8")) if args.plan else None
-    with args.receipts.open(encoding="utf-8") as stream:
-        print(json.dumps(analyze([json.loads(line) for line in stream], plan), sort_keys=True))
+    rows = read_records(args.receipts)
+    if args.common_scope:
+        result = common_scope(rows, read_records(args.common_scope))
+    elif args.compare:
+        result = compare_installed(rows, read_records(args.compare))
+    else:
+        plan = json.loads(args.plan.read_text(encoding="utf-8")) if args.plan else None
+        result = analyze(rows, plan)
+    print(json.dumps(result, sort_keys=True))

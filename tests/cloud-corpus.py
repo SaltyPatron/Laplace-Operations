@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance"))
 import cloud_corpus as corpus
@@ -148,6 +149,43 @@ class CloudCorpus(unittest.TestCase):
             corpus_plan.published([dict(source="workspace-code", purpose="local", release="public")])
         plan = corpus_plan.summarize(["1   abc      not begun             it comes after def\n"], ["abc"])
         self.assertEqual(plan["abc"]["detail"], "it comes after def")
+
+    def test_plan_distinguishes_omission_from_uncovered_and_repeated_recipes(self):
+        lines = ["laplace ingest   plan   example\n", "omitted\t/vault/Data/set/excluded.txt\n",
+                 "uncovered\t/vault/Data/set/readme\n", "uncovered\t/vault/Data/set/test.dat\n",
+                 "  records 2 files\n", "  records 1 file\n", "1  example    planned   1.5\n",
+                 "   its root matches 2 directories: it takes the last by name, /vault/Data/set/2\n"]
+        row = corpus_plan.summarize(lines, ["example"], root="/vault/Data", include_paths=True)["example"]
+        self.assertEqual(row["selected_files"], 3)
+        self.assertEqual(row["omitted"], 1)
+        self.assertEqual(row["uncovered"], 2)
+        self.assertEqual(row["omitted_paths"], ["set/excluded.txt"])
+        self.assertEqual(row["uncovered_extensions"], {"(none)": 1, ".dat": 1})
+        self.assertEqual((row["root_matches"], row["selected_root"]), (2, "set/2"))
+        self.assertNotIn("uncovered_paths", corpus_plan.summarize(lines, ["example"])["example"])
+
+    def test_opus_pairs_keep_script_variants_and_verify_alignment(self):
+        root = self.root / "OpenSubtitles"
+        root.mkdir()
+        data = {"en": b"one\ntwo", "zh_TW": b"first\nsecond\n"}
+        def write_zip():
+            with zipfile.ZipFile(root / "en-zh_TW.txt.zip", "w") as output:
+                for side, buf in data.items():
+                    output.writestr("OpenSubtitles.en-zh_TW." + side, buf)
+        write_zip()
+        report = corpus_duplicates.subtitles(self.root, verify=True)["en-zh_TW"]
+        self.assertEqual(report["status"], "archive_only")
+        self.assertEqual(report["archive"]["en"]["lines"], 2)
+        for side, buf in data.items():
+            (root / ("OpenSubtitles.en-zh_TW." + side)).write_bytes(buf)
+        self.assertEqual(corpus_duplicates.subtitles(self.root)["en-zh_TW"]["status"], "identical")
+        data["en"] = b"one\nreplacement"
+        write_zip()
+        self.assertEqual(corpus_duplicates.subtitles(self.root)["en-zh_TW"]["status"], "different")
+        data["en"] = b"one"
+        write_zip()
+        with self.assertRaisesRegex(ValueError, "Unequal alignment"):
+            corpus_duplicates.subtitles(self.root)
 
     def test_publisher_xz(self):
         folder = self.source / ".archive"

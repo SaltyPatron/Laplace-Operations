@@ -148,12 +148,47 @@ class CorpusEffect(unittest.TestCase):
         self.assertTrue(result["reproduced"])
         self.assertIsNone(result["sources"]["two"]["plan"])
         self.assertEqual(result["sources"]["one"]["selected_claims"], {})
+        with self.assertRaisesRegex(ValueError, "different corpus selections"):
+            corpus_delta.analyze(records, dict(plan, selections={"one": {"release": "changed"}}))
         with self.assertRaisesRegex(ValueError, "same installed"):
             corpus_delta.analyze(records, dict(plan, release="v2"))
         with self.assertRaisesRegex(ValueError, "witness set"):
             corpus_delta.analyze([inputs, baseline, dict(trial, scope=["b"])])
         with self.assertRaisesRegex(ValueError, "failed to reproduce"):
             corpus_delta.analyze([inputs, baseline, trial, dict(repeat, cases=[dict(case, text="different")])])
+
+    def test_common_scope_keeps_matching_trunks_and_lineages_only(self):
+        a, b, c = ("a" * 32, "b" * 32, "c" * 32)
+        sources = {k: dict(source="same-recipe", lineage=k) for k in (a, b, c)}
+        inputs = dict(event="inputs", sources=sources, engine="client", host="desktop",
+                      revisions={"Laplace-Engine": "version", "Laplace-Native": "native"}, case_numbers=[1],
+                      server=dict(highway="highway", tier0="rom", extension="ext", pg=18),
+                      suite="transfer", seed=1, firmware="program", highway="file")
+        case = dict(occurrences=[dict(index=0, exact_df=5)], trace=[], obligations=[], text="",
+                    passed=True, expected=None, policy={"fan": 8}, work={"truncated": False},
+                    support={}, disposition="abstained: missing")
+        one = dict(event="baseline", scope=[a, b], cases=[case], omit=[])
+        two = dict(one, scope=[a, c])
+        left, right = [inputs, one], [dict(inputs, host="server"), two]
+        scope = corpus_delta.common_scope(left, right)
+        self.assertEqual(effect.selected_sources(sources, scope), {a: sources[a]})
+        for changed in ({}, {a: dict(sources[a], lineage=c)}, {a: dict(sources[a], source="other")}):
+            with self.assertRaises(ValueError):
+                effect.selected_sources(changed, scope)
+        with self.assertRaisesRegex(ValueError, "Witness populations differ"):
+            corpus_delta.compare_installed(left, right)
+        with self.assertRaises(ValueError):
+            effect.selected_sources(sources, dict(scope, prompt="do not forward"))
+        left[1] = dict(one, scope=[a])
+        right[1] = dict(two, scope=[a], cases=[dict(case, occurrences=[dict(index=0, exact_df=7)])])
+        trial, = corpus_delta.compare_installed(left, right)["trials"]
+        self.assertEqual(trial["matching_text"], 1)
+        self.assertEqual(trial["matching_recorded_stages"], 0)
+        self.assertEqual(trial["cases"][0]["first_difference"], "frequency")
+        with self.assertRaisesRegex(ValueError, "firmware"):
+            corpus_delta.compare_installed(left, [dict(inputs, firmware="changed"), right[1]])
+        with self.assertRaisesRegex(ValueError, "lineage"):
+            corpus_delta.common_scope(left, [dict(inputs, sources={a: dict(sources[a], lineage=c)}), right[1]])
 
     def test_lexical_projection_requires_the_same_concept_and_prompt_order(self):
         def row(*parts):

@@ -137,18 +137,20 @@ if __name__ == "__main__":
     parser.add_argument("--snapshot", type=Path, help="Read this pinned release in HART-CLOUD instead of local staging data")
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args()
+    from installed_parity import linux, linux_files
     if args.worker:
         from cloud_corpus import load_snapshot, mounted
         with tempfile.TemporaryDirectory() as work:
             snapshot = load_snapshot(args.snapshot) if args.snapshot else None
-            context = mounted(snapshot, Path(work)) if snapshot else nullcontext(Path("/vault/Data"))
+            context = mounted(snapshot, Path(work)) if snapshot else nullcontext(Path(linux("hart-server")["data"]))
             with context as root:
                 print(json.dumps(audit(root,snapshot), sort_keys=True))
     else:
         sys.path.insert(0,str(OPS/"installation"))
         from linux_job import package, execute
         name = "acceptance/ud_audit.py"
-        files = list(package("Laplace-Operations", OPS, [name, "acceptance/cloud_corpus.py", "acceptance/publisher_fetch.py", "acceptance/gutenberg.py"]))
+        files = list(package("Laplace-Operations", OPS, [name, "acceptance/cloud_corpus.py", "acceptance/publisher_fetch.py", "acceptance/gutenberg.py",
+                     *linux_files("hart-cloud" if args.snapshot else "hart-server")]))
         params = ["ionice","-c","3","nice","-n","19","python3","-B",name,"--worker"]
         if args.snapshot:
             files.append(("Laplace-Operations/snapshot.json",args.snapshot.read_bytes()))

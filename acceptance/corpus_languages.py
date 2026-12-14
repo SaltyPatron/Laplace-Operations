@@ -11,7 +11,7 @@ import sys
 import zipfile
 from xml.etree import ElementTree as ET
 
-OPS = Path(__file__).resolve().parents[1]
+from installed_parity import OPS, linux, linux_files
 
 
 def wiktionary(lines):
@@ -186,15 +186,16 @@ def main():
     if args.worker:
         if socket.gethostname().split(".")[0] != "hart-server":
             raise ValueError("Unexpected source host")
-        root = Path("/vault/Data")
+        config = linux("hart-server")
+        root = Path(config["data"])
         stats = collect(root, args.group, args.workers)
-        print(json.dumps(classify(stats, *mapping(root, Path("/opt/laplace/share/laplace/manifest"))),
+        print(json.dumps(classify(stats, *mapping(root, config["share"] / "manifest")),
                          ensure_ascii=True, sort_keys=True))
         return
     sys.path.insert(0, str(OPS / "installation"))
     from linux_job import execute, package
     name = "acceptance/corpus_languages.py"
-    files = list(package("Laplace-Operations", OPS, [name]))
+    files = list(package("Laplace-Operations", OPS, [name, *linux_files("hart-server")]))
     if args.group=="ud-release":
         if len(args.reports)!=1:
             parser.error("Supply one GCS UD release manifest for language metadata")

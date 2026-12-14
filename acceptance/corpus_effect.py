@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 from corpus_plan import read_list
-from corpus_delta import contributions, delta, outcome
+from corpus_delta import contributions, delta, outcome, validate_scope
 from installed_parity import OPS, cache_fingerprints, linux, linux_files
 from role_evidence import (CASES, JAPANESE, VARIANTS, binding_claims, desktop, read_claims,
                            read_turn, run, sha256, turn_context, verify_steps)
@@ -75,6 +75,15 @@ def registry(query, recipes):
             raise ValueError(f"Ambiguous source mapping for {name}")
         result[witness] = dict(source=candidates[0], lineage=lineage or witness)
     return result
+
+
+def selected_sources(sources, scope):
+    if scope is None:
+        return sources
+    selected = validate_scope(scope)
+    if any(sources.get(key) != row for key, row in selected.items()):
+        raise ValueError("Missing or changed registered witness in requested scope")
+    return selected
 
 
 def scopes(sources, selected, omissions):
@@ -168,14 +177,18 @@ def verified_target(args):
     return config, engine, share, env, conn, query, server
 
 
-def remote(host, script="acceptance/corpus_effect.py"):
+def remote(host, script="acceptance/corpus_effect.py", scope=None):
     sys.path.insert(0, str(OPS / "installation"))
     from linux_job import execute, package
     files = ["acceptance/corpus_effect.py", "acceptance/role_evidence.py", "acceptance/corpus_plan.py", "acceptance/corpus_delta.py",
              "corpus-v1.tsv", *linux_files(host)]
     if script not in files:
         files.append(script)
-    job = execute(host, package("Laplace-Operations", OPS, files),
+    inputs = list(package("Laplace-Operations", OPS, files))
+    if scope is not None:
+        validate_scope(scope)
+        inputs.append(("Laplace-Operations/selected-scope.json", json.dumps(scope).encode()))
+    job = execute(host, inputs,
                   ["python3", "-B", script, "--worker", *sys.argv[1:]], capture=False, timeout=None)
     return job.returncode
 
@@ -190,20 +203,28 @@ def target_options(parser):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     target_options(parser)
-    parser.add_argument("--only", nargs="+", help="Registered recipe names to use for the baseline")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--only", nargs="+", help="Registered recipe names to use for the baseline")
+    selection.add_argument("--scope-file", type=Path, help="Exact witness intersection from corpus_delta.py")
     parser.add_argument("--omit", action="append", default=[], help="Recipe or comma-separated group to withhold")
     parser.add_argument("--suite", choices=["transfer", "variants", "japanese"], default="transfer")
     parser.add_argument("--case", type=int, action="append", help="Run a one-based case number, repeatable")
     parser.add_argument("--compare-unscoped", action="store_true", help="Also measure the ordinary unfiltered read")
     args = parser.parse_args()
+    scope = None
+    if args.scope_file:
+        path = Path("selected-scope.json") if args.worker else args.scope_file
+        scope = json.loads(path.read_text(encoding="utf-8-sig"))
+        validate_scope(scope)
     if args.host and not args.worker:
-        return remote(args.host)
+        return remote(args.host, scope=scope)
     if args.worker and not args.host:
         parser.error("The remote worker requires --host")
     config, engine, share, env, conn, query, server = verified_target(args)
     recipes = share / "recipes"
     sources = registry(query, recipes)
-    choices = list(scopes(sources, args.only, [x.split(",") for x in args.omit]))
+    baseline = selected_sources(sources, scope)
+    choices = list(scopes(baseline, args.only, [x.split(",") for x in args.omit]))
     tests = [(p, e, None) for p, e in CASES]
     if args.suite == "japanese":
         tests = JAPANESE

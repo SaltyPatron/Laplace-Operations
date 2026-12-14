@@ -9,8 +9,9 @@ import re
 import socket
 import sys
 
-DATA = Path("/vault/Data")
-MODELS = [Path("/vault/models"), Path("/archive/Models/hub"), Path("/backup/Models/hub")]
+from installed_parity import linux, linux_files
+
+MODEL_ARCHIVES = [Path("/archive/Models/hub"), Path("/backup/Models/hub")]
 HISTORY = [Path(p) for p in ("/archive", "/backup", "/vault/archive", "/vault/workload_backup",
            "/vault/backup-backup", "/vault/data-archive", "/vault/AI_Sabotage", "/vault/Inbox",
            "/vault/E/Repositories", "/vault/ahart/Downloads", "/vault/ahart/scripts", "/repos/work/archives")]
@@ -38,14 +39,14 @@ def model_index(path, base):
     return dict(index=str(path), referenced=len(files), missing=missing, present_bytes=size)
 
 
-def recipes(root):
+def recipes(root, data, models):
     result = {}
     for spec in sorted(root.glob("*/source")):
         lines = spec.read_text().splitlines()
         patterns = [line.split(" ", 1)[1] for line in lines if line.startswith("root ")]
         roots = []
         for pattern in patterns:
-            for var, directory in (("$LAPLACE_DATA/", DATA), ("$LAPLACE_MODELS/", MODELS[0])):
+            for var, directory in (("$LAPLACE_DATA/", data), ("$LAPLACE_MODELS/", models)):
                 if pattern.startswith(var) and ".." not in Path(pattern[len(var):]).parts:
                     roots.extend(str(item) for item in sorted(directory.glob(pattern[len(var):])))
         result[spec.parent.name] = dict(patterns=patterns, present=roots,
@@ -54,44 +55,48 @@ def recipes(root):
 
 
 def scan():
+    config = linux("hart-server")
+    data = Path(config["data"])
+    model_roots = [Path(config["models"]), *MODEL_ARCHIVES]
     failures, artifacts, models, incomplete, singles, folders = [], [], [], [], [], []
     def error(e):
         failures.append([e.filename, e.errno])
-    for root in [DATA, *MODELS, *HISTORY]:
+    for root in [data, *model_roots, *HISTORY]:
         for directory, dirs, files in os.walk(root, onerror=error):
             path = Path(directory)
             depth = len(path.relative_to(root).parts)
             dirs[:] = sorted(d for d in dirs if d not in IGNORE and not d.startswith("Laplace-Refactor")
-                             and not (path / d).is_symlink() and path / d not in MODELS)
+                             and not (path / d).is_symlink() and path / d not in model_roots)
             if root in HISTORY and depth >= 8:
                 dirs.clear()
-            if root == DATA and depth >= 5:
+            if root == data and depth >= 5:
                 dirs.clear()
-            if root in MODELS and depth >= 6:
+            if root in model_roots and depth >= 6:
                 dirs.clear()
-            if depth == 0 and root in [DATA, *MODELS]:
+            if depth == 0 and root in [data, *model_roots]:
                 folders.extend(str(path / d) for d in sorted(os.listdir(path)) if (path / d).is_dir())
-            if root in MODELS and (path / "blobs").is_dir():
+            if root in model_roots and (path / "blobs").is_dir():
                 incomplete.extend(str(p) for p in (path / "blobs").glob("*.incomplete"))
             for name in sorted(files):
                 file = path / name
-                if root in MODELS and name.endswith((".safetensors.index.json", ".bin.index.json")):
+                if root in model_roots and name.endswith((".safetensors.index.json", ".bin.index.json")):
                     try:
                         models.append(model_index(file, root))
                     except (OSError, ValueError, KeyError) as exc:
                         failures.append([str(file), type(exc).__name__])
-                if root in MODELS and name.endswith((".gguf", ".safetensors")) and not re.search(r"-\d+-of-\d+", name):
+                if root in model_roots and name.endswith((".gguf", ".safetensors")) and not re.search(r"-\d+-of-\d+", name):
                     singles.append(str(file))
-                if ARTIFACT.search(name) and (root == DATA or INTEREST.search(str(file))):
+                if ARTIFACT.search(name) and (root == data or INTEREST.search(str(file))):
                     artifacts.append(str(file))
-    receipts = DATA / ".refresh-20260903"
+    receipts = data / ".refresh-20260903"
     evidence = {}
     for name, column in [("MOVED-20261010.tsv", "note"), ("REFRESH_RECEIPT.tsv", "state")]:
         if (receipts / name).is_file():
             with (receipts / name).open() as stream:
                 evidence[name] = Counter(row[column] for row in csv.DictReader(stream, delimiter="\t"))
     return dict(observed_utc=datetime.now(timezone.utc).isoformat(), host=socket.gethostname(),
-                installed=recipes(Path("/opt/laplace/share/laplace/recipes")), roots=folders,
+                revisions=config["revisions"], installed=recipes(config["share"] / "recipes", data, model_roots[0]),
+                roots=folders,
                 indexes=models, standalone=singles, incomplete=incomplete, artifacts=artifacts,
                 receipts=evidence, errors=failures)
 
@@ -106,7 +111,7 @@ if __name__ == "__main__":
         sys.path.insert(0, str(ops / "installation"))
         from linux_job import execute, package
         script = "acceptance/corpus_estate.py"
-        sys.exit(execute("hart-server", package("Laplace-Operations", ops, [script]),
+        sys.exit(execute("hart-server", package("Laplace-Operations", ops, [script, *linux_files("hart-server")]),
                          ["ionice", "-c", "3", "nice", "-n", "19", "python3", "-B", script, "--worker"],
                          capture=False, timeout=None).returncode)
     else:
