@@ -86,6 +86,10 @@ def summarize(lines, names, *, root=None, include_paths=False):
                 key = recipe[1]
                 current["recipes"][key] = current["recipes"].get(key, 0) + int(recipe[2])
             category, sep, path = line.rstrip("\r\n").partition("\t")
+            if sep and category == "member":
+                current["selected_members"] = current.get("selected_members", 0) + 1
+                if include_paths:
+                    current.setdefault("member_paths", []).append(relative(path))
             if sep and category in ("uncovered", "omitted"):
                 current[category] += 1
                 by_suffix = current[category + "_extensions"]
@@ -95,8 +99,10 @@ def summarize(lines, names, *, root=None, include_paths=False):
                     current.setdefault(category + "_paths", []).append(relative(path))
     for entry in result.values():
         entry["selected_files"] = sum(entry["recipes"].values())
-        for category in ("uncovered", "omitted"):
+        for category in ("uncovered", "omitted", "member"):
             entry.get(category + "_paths", []).sort()
+            if include_paths:
+                entry.setdefault(category + "_paths", [])
     return result
 
 
@@ -193,6 +199,8 @@ def inspect(revision, env, cmd, names, sources, args, root, public, rows):
     for name, entry in result.items():
         entry["after"] = sources[name]["after"]
         entry["reads"] = sources[name]["reads"]
+        if "zip" in sources[name]:
+            entry["zip"] = sources[name]["zip"]
     selections = {row["source"]: row for row in rows if row["source"] in result}
     print(json.dumps(dict(host=args.host, candidate=args.candidate, release=revision,
                           catalog=len(sources), plan_exit=process.returncode, missing_dependencies=missing,
@@ -212,7 +220,7 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--select", nargs="+", help="Plan a source subset in dependency order")
     group.add_argument("--inspect", nargs="+", help="Exercise relative corpus files with --no-load")
-    parser.add_argument("--file-decisions", action="store_true", help="Include source-relative omitted and unsupported file paths")
+    parser.add_argument("--file-decisions", action="store_true", help="Include source-relative selected ZIP members, omitted and unsupported file paths")
     parser.add_argument("--threads", type=int, default=1)
     args = parser.parse_args()
     if args.inspect and args.file_decisions:

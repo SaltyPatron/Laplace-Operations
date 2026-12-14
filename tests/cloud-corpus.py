@@ -153,10 +153,13 @@ class CloudCorpus(unittest.TestCase):
     def test_plan_distinguishes_omission_from_uncovered_and_repeated_recipes(self):
         lines = ["laplace ingest   plan   example\n", "omitted\t/vault/Data/set/excluded.txt\n",
                  "uncovered\t/vault/Data/set/readme\n", "uncovered\t/vault/Data/set/test.dat\n",
+                 "member\t/vault/Data/set/one.zip!/record.txt\n",
                  "  records 2 files\n", "  records 1 file\n", "1  example    planned   1.5\n",
                  "   its root matches 2 directories: it takes the last by name, /vault/Data/set/2\n"]
         row = corpus_plan.summarize(lines, ["example"], root="/vault/Data", include_paths=True)["example"]
         self.assertEqual(row["selected_files"], 3)
+        self.assertEqual(row["selected_members"], 1)
+        self.assertEqual(row["member_paths"], ["set/one.zip!/record.txt"])
         self.assertEqual(row["omitted"], 1)
         self.assertEqual(row["uncovered"], 2)
         self.assertEqual(row["omitted_paths"], ["set/excluded.txt"])
