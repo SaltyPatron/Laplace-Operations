@@ -50,18 +50,59 @@ def desktop():
                             "PGSSLROOTCERT": str(Path(config["state"]) / "hart-desktop-postgresql.crt")})
 
 
+def linux_files(host):
+    files = ["acceptance/installed_parity.py", f"installation/{host}.json"]
+    if host == "hart-server":
+        files.append("installation/hart-server-modular.json")
+    return files
+
+
+def modular_client(db):
+    """Pin the active operator release, independent of the product server prefix."""
+    user = db["operator_client"]
+    selected = json.loads(run([user["command"], "--where"]))
+    current = (Path(db["prefix"]) / "current").resolve(strict=True)
+    release = Path(selected["release"]).resolve(strict=True)
+    engine = release / "bin/laplace"
+    if (release != current or not release.is_relative_to(Path(db["prefix"]).resolve()) or
+            selected["installation"] != db["installed_config"] or Path(selected["executable"]) != engine or
+            selected["database"] != db["database"] or selected["database_host"] != db["socket"] or
+            selected["database_role"] != user["role"]):
+        raise ValueError("Installed client does not select the declared modular release, database and role")
+    host = read_json(Path(selected["installation"]))
+    if any(host[key] != db[key] for key in ("host", "prefix", "socket", "port", "database")):
+        raise ValueError("Active installation disagrees with the declared staging target")
+    manifest = read_json(release / "package.json")
+    if manifest["schema"] != "laplace.modular-package/v1" or manifest["revisions"] != selected["revisions"]:
+        raise ValueError("Installed release metadata disagrees with the operator client")
+    share = release / "share"
+    artifacts = {"tier0": share / "prepared/tier0.bin", "flags": share / "prepared/tier0.flags",
+                 "highway": share / "prepared/tier0.highway"}
+    for path in [engine, *artifacts.values(), share / "firmware/program.firmware"]:
+        if manifest["files"].get(path.relative_to(release).as_posix()) != sha256(path):
+            raise ValueError(f"Installed artifact differs from package: {path.name}")
+    return dict(engine=engine, share=share, artifacts=artifacts, revisions=manifest["revisions"],
+                data=selected["data"], models=selected["inputs"]["models"],
+                connection={"LD_LIBRARY_PATH": str(release / "lib")}, role=user["role"],
+                port=db["port"], release=release)
+
+
 def linux(host):
     setup = read_json(INSTALL / f"{host}.json")
     db = read_json(INSTALL / "hart-server-modular.json") if host == "hart-server" else setup
     machine = setup["machine"]
     prefix = Path(machine["LAPLACE_INSTALL_PREFIX"])
     share = prefix / "share/laplace"
-    return dict(host=setup["host"], engine=prefix / "bin/laplace", prefix=prefix,
+    config = dict(host=setup["host"], prefix=prefix,
+                  psql=Path(machine["LAPLACE_PG_DIR"]) / "bin/psql", db=db["database"],
+                  address=db["socket"], sources=setup.get("required_sources", []))
+    if host == "hart-server":
+        return dict(config, **modular_client(db))
+    return dict(config, engine=prefix / "bin/laplace", share=share, release=prefix,
                 artifacts={"tier0": share / "tier0.bin", "flags": share / "tier0.flags",
                            "highway": share / "highway.bin"},
-                psql=Path(machine["LAPLACE_PG_DIR"]) / "bin/psql", db=db["database"],
-                address=db["socket"], port=machine["LAPLACE_PGPORT"], role=machine["LAPLACE_ROLE"],
-                sources=setup.get("required_sources", []), connection={"LD_LIBRARY_PATH": str(prefix / "lib")})
+                port=machine["LAPLACE_PGPORT"], role=machine["LAPLACE_ROLE"],
+                data="/vault/Data", models="/vault/models", connection={"LD_LIBRARY_PATH": str(prefix / "lib")})
 
 
 def cache_fingerprints(engine, env):
@@ -79,6 +120,10 @@ def measure(config):
                PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000")
     for name, path in config["artifacts"].items():
         env["LAPLACE_" + name.upper()] = str(path)
+    if "share" in config:
+        share = config["share"]
+        env.update(LAPLACE_FIRMWARE=str(share / "firmware/program.firmware"),
+                   LAPLACE_MANIFEST=str(share / "manifest"), LAPLACE_RECIPES=str(share / "recipes"))
     engine = str(config["engine"])
     segments = [json.loads(run([engine, "text", "--segments", sample], env)) for sample in CASES]
     ids = [s["entity"] for s in segments]
@@ -115,7 +160,7 @@ def measure(config):
         raise ValueError(f"{host} native and database fingerprints disagree")
     witnesses = {}
     for source in config.get("sources", []):
-        recipe = config["prefix"] / "share/laplace/recipes" / source / "source"
+        recipe = config["share"] / "recipes" / source / "source"
         name, = re.findall("^witness (.+)$", recipe.read_text(), re.M)
         witness = run(psql, env, f"""
             SELECT w.witness FROM laplace_witnesses_named() w

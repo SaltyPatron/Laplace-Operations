@@ -26,7 +26,7 @@ REPEAT = """# text = run run run
 
 
 def probe():
-    prefix, share, engine, env = installed()
+    revision, share, engine, env = installed()
     result = {}
     def read(path, data, source="universal-dependencies"):
         path.write_text(data, encoding="utf-8")
@@ -102,7 +102,7 @@ def probe():
  JOIN public.attestation a ON a.claim=c.entity AND a.games>0
  WHERE laplace_parts(c.path)=ARRAY[s.k[1],laplace_id('lexical sense'),s.entity])
  SELECT json_build_array(entity,form,tag,witness) FROM seen ORDER BY tag,form,entity,witness""")
-    result["release"]=(prefix / "lib/.laplace-source-revision").read_text().strip()
+    result["release"]=revision
     print(json.dumps(result,indent=2))
 
 
@@ -112,7 +112,8 @@ if __name__=="__main__":
     else:
         sys.path.insert(0,str(OPS/"installation"))
         from linux_job import execute, package
+        from installed_parity import linux_files
         script="acceptance/ud_probes.py"
-        files=[script,"acceptance/corpus_plan.py","acceptance/workspace_integrity.py"]
+        files=[script,"acceptance/corpus_plan.py","acceptance/workspace_integrity.py", *linux_files("hart-server")]
         sys.exit(execute("hart-server",package("Laplace-Operations",OPS,files),
                          ["python3","-B",script,"--worker"],capture=False).returncode)

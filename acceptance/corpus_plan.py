@@ -79,23 +79,31 @@ def summarize(lines, names):
 
 
 def installed():
-    prefix = Path("/opt/laplace")
-    share = prefix / "share/laplace"
-    env = dict(os.environ, LD_LIBRARY_PATH=str(prefix / "lib"), LAPLACE_DATA="/vault/Data",
-               LAPLACE_MODELS="/vault/models", LAPLACE_RECIPES=str(share / "recipes"),
-               LAPLACE_MANIFEST=str(share / "manifest"), LAPLACE_TIER0=str(share / "tier0.bin"),
-               LAPLACE_FLAGS=str(share / "tier0.flags"), LAPLACE_CHESS=str(share / "tier0.chess"),
-               LAPLACE_HIGHWAY=str(share / "highway.bin"), LAPLACE_GRAMMARS=str(prefix / "lib/grammars"))
-    env.pop("LAPLACE_INGEST_PROGRESS_PATH", None)
-    engine = str(prefix / "bin/laplace")
-    return prefix, share, engine, env
+    from installed_parity import linux
+    host = socket.gethostname().split(".")[0].lower()
+    if host not in ("hart-server", "hart-cloud"):
+        raise ValueError("Unexpected Linux installation")
+    config = linux(host)
+    share, release = config["share"], config["release"]
+    prepared = config["artifacts"]["tier0"].parent
+    grammars = share / "grammars" if "revisions" in config else release / "lib/grammars"
+    revision = (config["revisions"]["Laplace-Engine"] if "revisions" in config else
+                (release / "lib/.laplace-source-revision").read_text().strip())
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "LAPLACE_"))}
+    env.update(config["connection"], LAPLACE_DATA=config["data"], LAPLACE_MODELS=config["models"],
+               LAPLACE_RECIPES=str(share / "recipes"), LAPLACE_MANIFEST=str(share / "manifest"),
+               LAPLACE_CHESS=str(prepared / "tier0.chess"), LAPLACE_GRAMMARS=str(grammars),
+               LAPLACE_FIRMWARE=str(share / "firmware/program.firmware"))
+    for key, path in config["artifacts"].items():
+        env["LAPLACE_" + key.upper()] = str(path)
+    return revision, share, str(config["engine"]), env
 
 
 def report(args, work):
     host = args.host
     if socket.gethostname().split(".")[0] != host:
         raise ValueError("Unexpected source host")
-    prefix, share, engine, env = installed()
+    revision, share, engine, env = installed()
     if args.candidate:
         # Overlay only the checkout inputs selected for this check. Rebuild a
         # private ROM and refuse to renumber any of the installed slots.
@@ -139,10 +147,10 @@ def report(args, work):
         raise ValueError("No such public source in this selection")
     with inputs as root:
         env["LAPLACE_DATA"] = str(root)
-        return inspect(prefix, env, cmd, names, sources, args, root, public)
+        return inspect(revision, env, cmd, names, sources, args, root, public)
 
 
-def inspect(prefix, env, cmd, names, sources, args, root, public):
+def inspect(revision, env, cmd, names, sources, args, root, public):
     if args.inspect:
         paths = [root / name for name in args.inspect]
         allowed = root.resolve()
@@ -160,7 +168,7 @@ def inspect(prefix, env, cmd, names, sources, args, root, public):
     with subprocess.Popen([*cmd, "--plan", "-j", "1", *names], env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1) as process:
         result = summarize(process.stdout, names)
-    print(json.dumps(dict(host=args.host, candidate=args.candidate, release=(prefix / "lib/.laplace-source-revision").read_text().strip(),
+    print(json.dumps(dict(host=args.host, candidate=args.candidate, release=revision,
                           catalog=len(sources), plan_exit=process.returncode, missing_dependencies=missing,
                           planned=result), indent=2))
     return process.returncode or int(bool(missing) or any(row["status"] != "planned" for row in result.values()))
@@ -190,7 +198,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(OPS / "installation"))
     from linux_job import execute, package
     script = "acceptance/corpus_plan.py"
-    inputs = list(package("Laplace-Operations", OPS, [script, LIST.name]))
+    from installed_parity import linux_files
+    inputs = list(package("Laplace-Operations", OPS, [script, LIST.name, *linux_files(args.host)]))
     argv = ["ionice", "-c", "3", "nice", "-n", "19", "python3", "-B", script, args.host, "--worker"]
     if args.published:
         inputs += list(package("Laplace-Operations", OPS, [f"cloud/{key}.json" for key in published(read_list())]))

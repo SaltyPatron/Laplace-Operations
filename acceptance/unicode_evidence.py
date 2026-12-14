@@ -138,13 +138,13 @@ def compare(ucd, db):
 def main():
     if socket.gethostname().split(".")[0].lower() != "hart-server":
         raise ValueError("Expected staging")
-    prefix, _, _, env = installed()
+    revision, _, _, env = installed()
     os.environ["LAPLACE_CONNINFO"] = "host=/tmp dbname=laplace user=laplace"
     with Snapshot() as db:
         report = compare(Path(env["LAPLACE_DATA"]) / "UCD/Public/UCD/latest/ucd", db)
         report["database"] = db.rows("""SELECT json_build_array(current_database(),current_setting('server_version_num'),
                                         laplace_highway_fingerprint())""")[0]
-    report["release"] = (prefix / "lib/.laplace-source-revision").read_text().strip()
+    report["release"] = revision
     print(json.dumps(report, sort_keys=True))
     return int(bool(report["missing"] or report["extra"] or report["differences"] or not report["publisher"]))
 
@@ -156,7 +156,8 @@ if __name__ == "__main__":
         sys.exit("Usage: python acceptance/unicode_evidence.py")
     sys.path.insert(0, str(OPS / "installation"))
     from linux_job import execute, package
+    from installed_parity import linux_files
     script = "acceptance/unicode_evidence.py"
-    files = [script, "acceptance/corpus_plan.py", "acceptance/workspace_integrity.py"]
+    files = [script, "acceptance/corpus_plan.py", "acceptance/workspace_integrity.py", *linux_files("hart-server")]
     sys.exit(execute("hart-server", package("Laplace-Operations", OPS, files),
                      ["python3", "-B", script, "--worker"], capture=False).returncode)

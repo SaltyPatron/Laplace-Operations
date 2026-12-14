@@ -1,4 +1,4 @@
-"""Compare a fixed turn suite across explicit witness selections on the populated desktop.
+"""Compare a fixed turn suite across explicit witness selections on a populated installation.
 
 Example: python acceptance/corpus_effect.py --omit propbank --omit semlink,predicate-matrix
 Each --omit creates a separate comparison. Only read-only, stateless turns run.
@@ -13,7 +13,8 @@ import subprocess
 import sys
 
 from corpus_plan import read_list
-from installed_parity import cache_fingerprints
+from corpus_delta import contributions, delta, outcome
+from installed_parity import OPS, cache_fingerprints, linux, linux_files
 from role_evidence import (CASES, JAPANESE, VARIANTS, binding_claims, desktop, read_claims,
                            read_turn, run, sha256, turn_context, verify_steps)
 
@@ -123,7 +124,8 @@ def evaluate(cases, query, ids, sources):
     for case in cases:
         if case["disposition"].startswith("truncated:") and not case["work"]["truncated"]:
             raise ValueError("Truncated disposition disagrees with work counters")
-        selected = binding_claims(case["binding"]) | {s["claim_id"] for s in case["trace"] if s.get("claim_id")}
+        selected = binding_claims(case["binding"]) | {s[key] for s in case["trace"]
+                                                       for key in ("claim_id", "lexical_source_claim") if s.get(key)}
         support = {claim: claims.get(claim, {}).get("testimony") or [] for claim in sorted(selected)}
         if ids is not None and any(not rows or any(t["witness"] not in ids for t in rows) for rows in support.values()):
             raise ValueError("Selected evidence has no in-scope testimony")
@@ -133,10 +135,13 @@ def evaluate(cases, query, ids, sources):
             counts.update({sources[t["witness"]]["source"] if t["witness"] in sources else "outside-selection"
                            for t in rows})
         case["support_by_source"] = dict(sorted(counts.items()))
+        case["contributions"] = contributions(case, sources)
         case["proof"] = verify_steps(case, claims) if case["trace"] else None
         case["passed"] = bool(case["matched"] and not case["work"]["truncated"] and
                               (case["proof"] if case["expected"] is not None else not case["trace"]))
-    return dict(cases=cases, passed=sum(c["passed"] for c in cases),
+        case["outcome"] = outcome(case)
+    return dict(cases=cases, unsafe_outputs=[i for i, c in enumerate(cases)
+                if not c["passed"] and (c.get("text") or c.get("trace"))], passed=sum(c["passed"] for c in cases),
                 answered=sum(c["passed"] and c["expected"] is not None for c in cases),
                 abstained=sum(c["passed"] and c["expected"] is None for c in cases),
                 truncated=sum(bool(c["work"]["truncated"]) for c in cases))
@@ -147,20 +152,55 @@ def signature(cases):
              c["policy"]["hops"]) for c in cases]
 
 
+def verified_target(args):
+    config = linux(args.host) if args.host else desktop()
+    if args.candidate:
+        config["share"] = config["engine"].parent.parent / "share"
+        config["engine"] = args.candidate.resolve(strict=True)
+        config["firmware"] = Path(__file__).resolve().parents[2] / "Laplace-Engine/firmware/program.firmware"
+        config.pop("revisions", None)
+    engine, share, env, conn, query = turn_context(config)
+    server = database_signature(query)
+    if server["database"] != config["db"] or int(server["pg"]) // 10000 != 18:
+        raise ValueError("Expected PostgreSQL 18 on the declared database")
+    if cache_fingerprints(str(engine), env) != (server["tier0"], server["highway"]):
+        raise ValueError("Engine and PostgreSQL cache generations differ")
+    return config, engine, share, env, conn, query, server
+
+
+def remote(host, script="acceptance/corpus_effect.py"):
+    sys.path.insert(0, str(OPS / "installation"))
+    from linux_job import execute, package
+    files = ["acceptance/corpus_effect.py", "acceptance/role_evidence.py", "acceptance/corpus_plan.py", "acceptance/corpus_delta.py",
+             "corpus-v1.tsv", *linux_files(host)]
+    if script not in files:
+        files.append(script)
+    job = execute(host, package("Laplace-Operations", OPS, files),
+                  ["python3", "-B", script, "--worker", *sys.argv[1:]], capture=False, timeout=None)
+    return job.returncode
+
+
+def target_options(parser):
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--candidate", type=Path)
+    mode.add_argument("--host", choices=["hart-server", "hart-cloud"], help="Run on the installed Linux client")
+    parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--candidate", type=Path)
+    target_options(parser)
     parser.add_argument("--only", nargs="+", help="Registered recipe names to use for the baseline")
     parser.add_argument("--omit", action="append", default=[], help="Recipe or comma-separated group to withhold")
     parser.add_argument("--suite", choices=["transfer", "variants", "japanese"], default="transfer")
     parser.add_argument("--case", type=int, action="append", help="Run a one-based case number, repeatable")
     parser.add_argument("--compare-unscoped", action="store_true", help="Also measure the ordinary unfiltered read")
     args = parser.parse_args()
-    config = desktop()
-    if args.candidate:
-        config["share"] = config["engine"].parent.parent / "share"
-        config["engine"] = args.candidate.resolve(strict=True)
-    engine, share, env, conn, query = turn_context(config)
+    if args.host and not args.worker:
+        return remote(args.host)
+    if args.worker and not args.host:
+        parser.error("The remote worker requires --host")
+    config, engine, share, env, conn, query, server = verified_target(args)
     recipes = share / "recipes"
     sources = registry(query, recipes)
     choices = list(scopes(sources, args.only, [x.split(",") for x in args.omit]))
@@ -173,13 +213,9 @@ def main():
     if len(numbers) != len(set(numbers)) or not all(1 <= i <= len(tests) for i in numbers):
         parser.error(f"Expected distinct case numbers from 1 to {len(tests)}")
     tests = [tests[i-1] for i in numbers]
-    server = database_signature(query)
-    if server["database"] != config["db"] or int(server["pg"]) // 10000 != 18:
-        raise ValueError("Expected PostgreSQL 18 on the declared database")
-    if cache_fingerprints(str(engine), env) != (server["tier0"], server["highway"]):
-        raise ValueError("Engine and PostgreSQL cache generations differ")
-    print(json.dumps(dict(event="inputs", host=config["host"], database=config["db"], engine=sha256(engine),
-                          server=server, case_numbers=numbers,
+    catalog = {row["source"]: row for row in read_list()}
+    print(json.dumps(dict(event="inputs", catalog=catalog, host=config["host"], database=config["db"], engine=sha256(engine),
+                          server=server, revisions=config.get("revisions"), case_numbers=numbers,
                           firmware=sha256(Path(env["LAPLACE_FIRMWARE"])), highway=sha256(config["artifacts"]["highway"]),
                           suite=args.suite, seed=1, sources=sources)), flush=True)
     runs = [("baseline", *choices[0])]
@@ -206,13 +242,15 @@ def main():
         if database_signature(query) != server:
             raise ValueError("Server or scoped reader changed during comparison")
         report = evaluate(cases, query, ids, sources)
-        if report["truncated"]:
+        report["unsafe_outputs"] = [numbers[i] for i in report["unsafe_outputs"]]
+        if report["truncated"] or report["unsafe_outputs"]:
             incomplete = True
         if before is None:
             before = cases
         elif signature(before) != signature(cases):
             raise ValueError("Inputs or program changed during comparison")
         else:
+            report["effects"] = delta(numbers, before, cases, choices[0][1], ids, sources)
             report["changed"] = [i for i, a, b in zip(numbers, before, cases)
                                  if (a["text"], a["disposition"], a["passed"]) !=
                                     (b["text"], b["disposition"], b["passed"])]

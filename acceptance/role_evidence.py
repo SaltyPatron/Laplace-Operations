@@ -13,7 +13,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-from installed_parity import OPS, desktop, linux, run, sha256
+from installed_parity import OPS, desktop, linux, linux_files, run, sha256
 
 # Contrast minimal pairs, including swapped arguments with the same anchor set.
 # An exact answer and a supported derivation are assessed separately.
@@ -472,7 +472,8 @@ def verify_binding(case, step, paths):
 def read_claims(query, cases, witnesses=None):
     # Verify the path that supplied the output separately from the path
     # that nominated it. A navigation claim can be unrelated to the answer.
-    ids = {s.get(k) for c in cases for s in c.get("trace", []) for k in ("claim_id", "navigation_claim")}
+    ids = {s.get(k) for c in cases for s in c.get("trace", [])
+           for k in ("claim_id", "navigation_claim", "lexical_source_claim", "lexical_source_sense", "lexical_target_sense")}
     for case in cases:
         b = case.get("binding")
         ids.update(binding_claims(b))
@@ -493,13 +494,21 @@ def read_claims(query, cases, witnesses=None):
         scope = "ARRAY[" + ",".join(f"'{w}'::blake3" for w in sorted(witnesses)) + "]"
         where = f" AND a.witness = ANY({scope})"
         standing = f"laplace_standings_scoped(ARRAY[{keys}],{scope})"
+    sources = {s["lexical_source_claim"] for c in cases for s in c.get("trace", []) if s.get("lexical_source_claim")}
+    extra = ""
+    if sources:
+        lexical_keys = ",".join(f"'{v}'::blake3" for v in sorted(sources))
+        extra = f"""'source_path', CASE WHEN p.entity IN ({lexical_keys}) THEN
+            (SELECT laplace_parts(t.path)::text[] FROM physicality t
+             WHERE t.entity=(laplace_parts(p.path))[1] AND laplace_compose(laplace_parts(t.path))=t.entity)
+            END,"""
     return query(f"""
         WITH ratings AS MATERIALIZED (
             SELECT claim,rating,deviation,matches FROM {standing} WHERE claim IN ({keys})
         )
         SELECT coalesce(json_object_agg(p.entity::text, json_build_object(
             'ordered',laplace_compose(laplace_parts(p.path))=p.entity,
-            'parts',laplace_parts(p.path)::text[],
+            'parts',laplace_parts(p.path)::text[], {extra}
             'labels',ARRAY(SELECT left(content,120) FROM laplace_labels(laplace_parts(p.path)) ORDER BY i),
             'witnesses',ARRAY(SELECT a.witness::text FROM attestation a
                               WHERE a.claim=p.entity AND a.witness<>a.claim{where} ORDER BY 1),
@@ -516,6 +525,39 @@ def read_claims(query, cases, witnesses=None):
     """)
 
 
+def verify_lexical(case, step, paths):
+    """Check both attested ends of a lexical projection against the actual prompt."""
+    left, right = step.get("lexical_source_sense"), step.get("lexical_target_sense")
+    entry, exit_ = paths.get(step.get("lexical_source_claim")), paths.get(step.get("claim_id"))
+    definition = step.get("lexical_definition") is True
+    if not left or bool(right) == definition or left == right or not step.get("lexical_concept"):
+        return False
+    for row in (entry, exit_):
+        if not row or not row["positive"] or not row["ordered"] or not row["testimony"] or len(row["parts"]) != 3:
+            return False
+    if entry["parts"][2] != left:
+        return False
+    if definition:
+        if exit_["parts"][0] != step["lexical_concept"] or exit_["parts"][2] != step["id"]:
+            return False
+    elif exit_["parts"][2] != right or entry["parts"][1] != exit_["parts"][1]:
+        return False
+    for sense, edge in [(left, entry)] + ([] if definition else [(right, exit_)]):
+        row = paths.get(sense)
+        if not row or not row["ordered"] or len(row["parts"]) != 3:
+            return False
+        if row["parts"][0] != edge["parts"][0] or row["parts"][2] != step["lexical_concept"]:
+            return False
+    target = exit_["parts"][2 if definition else 0]
+    if target != step["id"] or entry["parts"][0] == target:
+        return False
+    interval = entry.get("source_path")
+    prompt = [item["id"] for item in case["occurrences"]]
+    if entry["parts"][0] in prompt:
+        return True
+    return bool(interval and any(prompt[i:i+len(interval)] == interval for i in range(len(prompt))))
+
+
 def verify_steps(case, paths):
     for step in case.get("trace", []):
         if "attribution_input" in step and step["attribution_input"] != step.get("claim_id"):
@@ -524,6 +566,8 @@ def verify_steps(case, paths):
             if not verify_binding(case, step, paths):
                 return False
             continue
+        if any(k.startswith("lexical_") for k in step) and not verify_lexical(case, step, paths):
+            return False
         path = paths.get(step.get("claim_id"))
         if not path or not path["ordered"] or not path["witnesses"] or not path["matches"]:
             return False
@@ -600,10 +644,11 @@ def read_turn(case, events, ordinal=None, japanese=False):
     case["prompt_id"] = resolution.get("prompt")
     case["prompt_tier"] = resolution.get("prompt_tier")
     case["occurrences"] = resolution.get("roles")
+    case["grounding"] = [e for e in events if e["event"] == "grounding"]
     case["binding"] = next((e for e in events if e["event"] == "binding"), None)
     case["expected_index"] = ordinal
     case["frontier"] = next((e for e in events if e["event"] == "frontier"), None)
-    case["policy"] = {k: resolution.get(k) for k in ("scoped", "fan", "hops", "scope_count")}
+    case["policy"] = {k: resolution.get(k) for k in ("scoped", "fan", "hops", "scope_count", "elect")}
     result, = (e for e in events if e["event"] == "realize")
     final, = (e for e in events if e["event"] == "witness")
     if final.get("witnessed") is not False:
@@ -738,9 +783,7 @@ def compare(include_cloud, coverage_only, variants, japanese):
             if host == "hart-desktop":
                 status |= evaluate(desktop(), coverage_only, variants, japanese)
             else:
-                files = ["acceptance/role_evidence.py", "acceptance/installed_parity.py", f"installation/{host}.json"]
-                if host == "hart-server":
-                    files.append("installation/hart-server-modular.json")
+                files = ["acceptance/role_evidence.py", *linux_files(host)]
                 job = execute(host, package("Laplace-Operations", OPS, files),
                               ["python3", "-B", "acceptance/role_evidence.py", "--host", host,
                                *(["--coverage-only"] if coverage_only else []),
@@ -758,15 +801,21 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--host", choices=["hart-server", "hart-cloud"])
     mode.add_argument("--include-cloud", action="store_true")
+    mode.add_argument("--desktop", action="store_true", help="Use only the installed Windows client and firmware")
     mode.add_argument("--candidate", type=Path, help="Test a Windows build and checkout firmware against the installed development database and ROMs")
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument("--japanese", action="store_true", help="Exercise Japanese and mixed-punctuation prompts")
     suites.add_argument("--variants", action="store_true", help="Also verify unseen participants, ordinals, competing events and unsupported questions")
     parser.add_argument("--coverage-only", action="store_true", help="Read the source map without running turns")
-    parser.add_argument("--mcp", type=Path, help="Compare candidate CLI receipts with lpm stdio and authenticated loopback HTTP")
+    parser.add_argument("--mcp", type=Path, help="Compare Windows CLI receipts with lpm stdio and authenticated loopback HTTP")
     args = parser.parse_args()
-    if args.mcp and (not args.candidate or args.coverage_only):
-        parser.error("--mcp requires --candidate and executable turns")
+    if args.mcp and (not (args.desktop or args.candidate) or args.coverage_only):
+        parser.error("--mcp requires --desktop or --candidate and executable turns")
+    if args.desktop:
+        config = desktop()
+        if args.mcp and args.mcp.resolve(strict=True) != config["engine"].with_name("lpm.exe").resolve(strict=True):
+            parser.error("--desktop requires lpm from the same installed release")
+        sys.exit(evaluate(config, args.coverage_only, args.variants, args.japanese, args.mcp))
     if args.candidate:
         config = desktop()
         config["share"] = config["engine"].parent.parent / "share"
