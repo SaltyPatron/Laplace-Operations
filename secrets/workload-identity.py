@@ -144,7 +144,7 @@ if __name__ == "__main__":
     parser.add_argument("--workspace")
     parser.add_argument("--owner")
     parser.add_argument("--expires", type=dt.datetime.fromisoformat)
-    parser.add_argument("--scope", action="append", choices=["runtime.read", "explore.read", "mcp.read"])
+    parser.add_argument("--scope", action="append", choices=["runtime.read", "explore.read", "mcp.read", "substrate.read"])
     parser.add_argument("--revoke", type=uuid.UUID)
     parser.add_argument("--reactivate", action="store_true")
     reconcile(parser.parse_args())

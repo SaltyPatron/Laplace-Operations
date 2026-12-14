@@ -19,6 +19,10 @@ python3 secrets/workload-identity.py --policy "$POLICY" --environment "$SITE" \
 
 Reconciliation keeps the principal ID and replaces its scope selection. The enrollment command modifies OpenBao and the specified policy file. Distribute the resulting policy to the corresponding installation using its protected configuration channel if the command runs elsewhere. Do this before enabling publication. The desktop installer and release scripts check the verification credential before cutover.
 
+## Shared substrate inspection
+
+The optional `substrate.read` scope grants access to the shared, installed read operations in the Laplace extension. These queries can return evidence from across the substrate. Grant it only to principals authorized to see that data. It is separate from `runtime.read` and `explore.read`. Hosted MCP access to `op` and recorded `code_search` also requires `mcp.read`. Filesystem search is local only. The verification role does not require `substrate.read` for routine deployment.
+
 ## Verification and withdrawal
 
 The client obtains a fresh signed assertion for each check and closes its OpenBao session. Assertions last up to ten minutes. An explicit `LAPLACE_VERIFICATION_TOKEN` or existing `LAPLACE_API_KEY` selects that credential. Supplying both is an error. The operator token is never exchanged for a billing key. Confirm the workload label and tenant through `/v1/auth/me`, and check the principal ID, environment, scopes and expiry in `/v1/access`.
@@ -28,3 +32,5 @@ Run `python3 secrets/workload-identity.py --policy "$POLICY" --revoke "$PRINCIPA
 ## Test without modifying site access
 
 Build the API tests in Release, then run `python3 tests/workload-identity.py --api`. The test starts a separate loopback OpenBao server with ephemeral state, verifies enrollment and withdrawal, and exercises the assertion in an ASP.NET test host. Set `LAPLACE_TEST_READONLY_DB` to an authorized populated substrate connection and select its matching `LAPLACE_TIER0` for counts, storage proof and decomposition. The test forces read-only SQL. Installed IIS, Linux service, browser and production checks remain separate.
+
+To compare native MCP with the signed HTTP test host on that database, run `python3 acceptance/query_surface.py --profile "$CLIENT_JSON" --test-host` from Operations. The installed client profile selects the runtime and ROMs. Select the matching managed database in `LAPLACE_TEST_READONLY_DB`. Use `--name` for operation families or `--signature` for individual overloads. Set `LAPLACE_TEST_CODE_QUERY` to a recorded identifier present in multiple files to check that hosted MCP pages preserve SQL ordering, snippets and match counts, including an empty path filter result. This test grants shared inspection only in the isolated fixture and reports signatures, availability, row counts and differences without writing row data to the report.

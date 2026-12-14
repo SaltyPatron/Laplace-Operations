@@ -72,6 +72,8 @@ def exercise(directory, env):
     enroll = ("--environment", "test", "--approle", "fixture", "--workspace", "deployment-verification",
               "--scope", "runtime.read", "--scope", "explore.read", "--scope", "mcp.read", "--owner", "tests",
               "--expires", (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=1)).isoformat())
+    if os.environ.get("LAPLACE_TEST_OPERATION_CASES"):
+        enroll += ("--scope", "substrate.read")
     run(*cli, *enroll)
     initial = policy.read_bytes()
     run(*cli, *enroll)

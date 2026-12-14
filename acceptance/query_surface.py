@@ -1,8 +1,9 @@
 """Compare the installed native read catalog with the hosted named-operation API.
 
 Use an enrolled lpm executable with its normal runtime environment. For a paired
-run, specify the trusted API origin and pipe the installation operator credential
-on stdin. No keys are created. Output is JSON Lines without row payloads.
+run, specify the trusted API origin and pipe a scoped assertion on stdin, or
+select --operator explicitly. --test-host uses an isolated OpenBao enrollment
+with the built API test host and LAPLACE_TEST_READONLY_DB. Output omits rows.
 Cases are addressed by signature. New or removed contracts require review.
 """
 import argparse
@@ -12,8 +13,10 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -22,27 +25,33 @@ import urllib.request
 
 
 class Native:
-    def __init__(self, binary, seconds):
+    def __init__(self, binary, seconds, environment=None):
         self.binary = binary
+        self.environment = os.environ if environment is None else environment
         self.seconds = seconds
         self.proc = None
         self.sequence = 0
 
     def close(self):
-        if self.proc:
-            self.proc.stdin.close()
+        proc, self.proc = self.proc, None
+        if proc:
             try:
-                self.proc.wait(timeout=2)
+                proc.stdin.close()
+            except OSError:
+                # Windows can still be tearing down the child after a deadline.
+                pass
+            try:
+                proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-            self.proc.stdout.close()
-            self.proc = None
+                proc.kill()
+                proc.wait()
+            finally:
+                proc.stdout.close()
 
     def rpc(self, method, params):
         if not self.proc or self.proc.poll() is not None:
             self.close()
-            env = dict(os.environ)
+            env = dict(self.environment)
             for key in ("LAPLACE_OPERATOR_TOKEN", "LAPLACE_API_KEY", "LAPLACE_VERIFICATION_TOKEN"):
                 env.pop(key, None)
             env["PGOPTIONS"] = (env.get("PGOPTIONS", "") + " -c default_transaction_read_only=on"
@@ -65,8 +74,12 @@ class Native:
             if reply.get("id") != self.sequence or "error" in reply:
                 raise RuntimeError("native RPC failure")
             return reply["result"]
+        except (OSError, RuntimeError, ValueError, KeyError):
+            self.close()
+            raise
         finally:
             timer.cancel()
+            timer.join()
 
     def call(self, name, args):
         result = self.rpc("tools/call", dict(name=name, arguments=args))
@@ -81,7 +94,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Hosted:
-    def __init__(self, origin, seconds):
+    def __init__(self, origin, seconds, operator):
         uri = urllib.parse.urlsplit(origin)
         if (not uri.hostname or uri.username is not None or uri.path or uri.query or uri.fragment or
                 not (uri.scheme == "https" or (uri.scheme == "http" and uri.hostname in ("localhost", "::1", "127.0.0.1")))):
@@ -89,13 +102,28 @@ class Hosted:
         self.endpoint = origin + "/v1/op"
         self.opener = urllib.request.build_opener(NoRedirect)
         self.seconds = seconds
-        self.operator = sys.stdin.readline().strip()
-        if not self.operator or not self.operator.isascii() or not self.operator.isprintable():
-            raise ValueError("Supply one operator credential on stdin.")
+        credential = sys.stdin.readline().strip()
+        if not credential or not credential.isascii() or not credential.isprintable():
+            raise ValueError("Supply one credential on stdin.")
+        self.headers = ({"X-Laplace-Operator-Token": credential} if operator
+                        else {"Authorization": "Bearer " + credential})
+        request = urllib.request.Request(origin + "/v1/ops/catalog", headers=self.headers)
+        with self.opener.open(request, timeout=self.seconds) as response:
+            catalog = json.load(response)
+        if catalog.get("object") != "op.catalog" or catalog.get("truncated_at") is not None:
+            raise RuntimeError("Hosted catalog unavailable or truncated.")
+        self.names = {(op["name"], op["args"]): [p["name"] for p in op["parameters"]]
+                      for op in catalog["operations"] if not op["writable"]}
 
-    def call(self, name, args, limit):
-        request = urllib.request.Request(self.endpoint, json.dumps(dict(name=name, args=args, max_rows=limit)).encode(),
-            {"Content-Type": "application/json", "X-Laplace-Operator-Token": self.operator})
+    def call(self, meta, case):
+        name = meta["name"]
+        names = self.names.get((name, meta["parameters"]), [])
+        if (name, meta["parameters"]) not in self.names or len(set(names)) != len(names) or not all(names):
+            raise RuntimeError("Hosted declaration differs.")
+        args = dict(zip(names, case["args"], strict=True))
+        data = dict(name=name, args=args, max_rows=case["max_rows"], timeout_seconds=self.seconds)
+        request = urllib.request.Request(self.endpoint, json.dumps(data).encode(),
+            {"Content-Type": "application/json", **self.headers})
         try:
             with self.opener.open(request, timeout=self.seconds + 20) as response:
                 value = json.load(response)
@@ -105,6 +133,29 @@ class Hosted:
         except urllib.error.HTTPError as error:
             error.close()
             return error.code, {}
+
+
+class TestHost:
+    def __init__(self, cases, seconds, environment):
+        if not os.environ.get("LAPLACE_TEST_READONLY_DB"):
+            raise ValueError("Select the matching populated database with LAPLACE_TEST_READONLY_DB.")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "cases.json"
+            path.write_text(json.dumps([dict(case, parameters=meta["parameters"], name=meta["name"], seconds=seconds)
+                                        for case, meta in cases]), encoding="utf-8")
+            script = Path(__file__).resolve().parents[1] / "tests/workload-identity.py"
+            child = dict(environment, LAPLACE_TEST_OPERATION_CASES=str(path),
+                         LAPLACE_TEST_READONLY_DB=os.environ["LAPLACE_TEST_READONLY_DB"])
+            if os.environ.get("LAPLACE_TEST_CODE_QUERY"):
+                child["LAPLACE_TEST_CODE_QUERY"] = os.environ["LAPLACE_TEST_CODE_QUERY"]
+            subprocess.run([sys.executable, str(script), "--api"], check=True, stdout=sys.stderr, env=child)
+            rows = [json.loads(line) for line in path.with_suffix(".json.results").read_text(encoding="utf-8").splitlines()]
+            self.results = {r["signature"]: (r["status"], r["result"]) for r in rows}
+            if len(rows) != len(cases) or set(self.results) != {case["signature"] for case, _ in cases}:
+                raise RuntimeError("Incomplete managed read replay.")
+
+    def call(self, meta, case):
+        return self.results.pop(case["signature"])
 
 
 def normalize(value):
@@ -158,39 +209,56 @@ def probe(client, hosted, case, meta):
     result["native_ms"] = round(1000 * (time.monotonic() - start), 2)
     if not hosted:
         return result
-    # The current read signatures have only scalar and array parameters. If a
-    # future default contains a comma, require reviewed binding before calling.
-    fields = [part for part in meta["parameters"].split(", ") if part and not part.startswith("OUT ")]
-    names = [part.split()[0] for part in fields]
-    if len(names) != len(case["args"]) or any(" " not in field for field in fields) or len(set(names)) != len(names):
-        result["managed"] = "no unambiguous named binding"
-        return result
     start = time.monotonic()
     try:
-        status, body = hosted.call(meta["name"], dict(zip(names, case["args"])), case["max_rows"])
+        status, body = hosted.call(meta, case)
         result["http"] = status
         if status == 200:
             result.update(managed_rows=len(body["rows"]), truncated_at=body.get("truncated_at"))
             if native:
                 result["comparison"] = compare(native["rows"], body["rows"])
+                if result["comparison"] == "values differ":
+                    result["different_fields"] = sorted({
+                        key for a, b in zip(native["rows"], body["rows"])
+                        for key in a.keys() | b.keys() if normalize(a.get(key)) != normalize(b.get(key))
+                    })
+                if bool(native["truncated"]) != (body.get("truncated_at") is not None):
+                    result["issue"] = "truncation differs"
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         result["managed_error"] = type(error).__name__
-    result["managed_ms"] = round(1000 * (time.monotonic() - start), 2)
+    if isinstance(hosted, Hosted):
+        result["managed_ms"] = round(1000 * (time.monotonic() - start), 2)
     return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mcp", type=Path, required=True)
-    parser.add_argument("--origin")
+    runtime = parser.add_mutually_exclusive_group(required=True)
+    runtime.add_argument("--mcp", type=Path)
+    runtime.add_argument("--profile", type=Path, help="Installed modular client declaration")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--origin")
+    target.add_argument("--test-host", action="store_true")
+    parser.add_argument("--operator", action="store_true", help="Use the operator header instead of bearer authentication")
     parser.add_argument("--seconds", type=int, default=30, help="Observation window for native SQL")
-    parser.add_argument("--name", action="append", help="Run only these operation names")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--name", action="append", help="Run only these operation names")
+    selection.add_argument("--signature", action="append", help="Run only these exact signatures (including overload types)")
     args = parser.parse_args()
     if args.seconds < 1:
         parser.error("Observation window must be positive.")
     cases = json.loads(Path(__file__).with_name("query-cases.json").read_text(encoding="utf-8"))
-    client = Native(args.mcp.resolve(strict=True), args.seconds)
-    hosted = Hosted(args.origin, args.seconds) if args.origin else None
+    if args.profile:
+        launcher = runpy.run_path(str(Path(__file__).resolve().parents[1] / "installation/client.py"))
+        executable, values, info = launcher["selected"](args.profile.resolve(strict=True))
+        binary = executable.with_name("lpm.exe" if os.name == "nt" else "lpm")
+        print(f"Native target {info['database_host']}/{info['database']} via {binary}", file=sys.stderr)
+        client = Native(binary.resolve(strict=True), args.seconds, launcher["process_environment"](values))
+    else:
+        client = Native(args.mcp.resolve(strict=True), args.seconds)
+    if args.operator and not args.origin:
+        parser.error("--operator requires --origin")
+    hosted = Hosted(args.origin, args.seconds, args.operator) if args.origin else None
     failed = False
     try:
         api = client.call("api", {})
@@ -203,30 +271,29 @@ def main():
         for sig in sorted(requested.symmetric_difference(catalog)):
             print(json.dumps(dict(signature=sig, issue="uncovered" if sig in catalog else "removed")))
             failed = True
-        if hosted:
-            status, listing = hosted.call("ops.api", {}, 10000)
-            if status != 200 or listing.get("truncated_at") is not None:
-                raise RuntimeError("Hosted catalog unavailable or truncated.")
-            installed = {(r["name"], r["args"]) for r in listing["rows"]}
         matched = set()
+        selected = []
         for case in cases:
             meta = catalog.get(case["signature"])
-            if not meta or (args.name and meta["name"] not in args.name):
+            if (not meta or (args.name and meta["name"] not in args.name)
+                    or (args.signature and case["signature"] not in args.signature)):
                 continue
             matched.add(meta["name"])
             if len(case["args"]) != meta["arity"] or not case["signature"].startswith(meta["name"] + "("):
                 raise RuntimeError("Read contract changed.")
-            if hosted and (meta["name"], meta["parameters"]) not in installed:
-                print(json.dumps(dict(signature=case["signature"], issue="hosted declaration differs")))
-                failed = True
-                continue
-            row = probe(client, hosted, case, meta)
-            print(json.dumps(row), flush=True)
-            if ("native_error" in row or (hosted and row.get("http") != 200)
-                    or row.get("comparison") in ("order differs", "values differ")):
-                failed = True
+            selected.append((case, meta))
         if args.name and set(args.name) != matched:
             raise ValueError("Requested name missing from reviewed cases.")
+        if args.signature and set(args.signature) != {case["signature"] for case, _ in selected}:
+            raise ValueError("Requested signature missing from reviewed cases.")
+        if args.test_host:
+            hosted = TestHost(selected, args.seconds, client.environment)
+        for case, meta in selected:
+            row = probe(client, hosted, case, meta)
+            print(json.dumps(row), flush=True)
+            if ("native_error" in row or "issue" in row or "managed_error" in row or (hosted and row.get("http") != 200)
+                    or row.get("comparison") in ("order differs", "values differ")):
+                failed = True
     finally:
         client.close()
     return int(failed)
