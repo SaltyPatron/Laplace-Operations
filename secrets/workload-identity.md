@@ -34,6 +34,16 @@ python3 secrets/workload-identity.py --policy "$POLICY" --environment "$SITE" \
 
 Reconciliation keeps the principal ID and replaces its scope selection. The enrollment command modifies OpenBao and the specified policy file. Distribute the resulting policy to the corresponding installation using its protected configuration channel if the command runs elsewhere. Do this before enabling publication. The desktop installer and release scripts check the verification credential before cutover.
 
+On HART-DESKTOP the development launcher and IIS use the same protected grant and the Windows user's DPAPI enrollment. After `laplace.ps1 enroll-development`, run the following from Operations in PowerShell using the installation administrator session and the reviewed expiration. A general client API key in the user's environment does not select the deployment principal.
+
+```powershell
+. ./laplace.env.ps1
+$site = Get-Content -Raw $env:LAPLACE_IIS_INSTALLATION | ConvertFrom-Json
+$dev = Get-Content -Raw development/installation.json | ConvertFrom-Json
+$policy = Join-Path $site.directory 'state/workloads.json'
+py -3 secrets/workload-identity.py --policy $policy --environment development --approle $dev.bao_role --workspace deployment-verification --owner Laplace-Operations --expires $env:EXPIRY --scope runtime.read
+```
+
 ## Shared substrate inspection
 
 The optional `substrate.read` scope grants access to the shared, installed read operations in the Laplace extension. These queries can return evidence from across the substrate. Grant it only to principals authorized to see that data. It is separate from `runtime.read` and `explore.read`. Hosted MCP access to `op` and recorded `code_search` also requires `mcp.read`. Filesystem search is local only. The verification role does not require `substrate.read` for routine deployment.

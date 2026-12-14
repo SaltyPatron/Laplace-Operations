@@ -85,7 +85,7 @@ $env:LAPLACE_API_PORT = [string]$apiPort
 $env:LAPLACE_PUBLIC_BASE_URL = "http://localhost:$apiPort"
 $env:LAPLACE_DATA_PROTECTION_KEYS = Initialize-DevelopmentKeyRing
 $env:LAPLACE_WORKLOAD_POLICY_FILE = Join-Path (Split-Path $env:LAPLACE_DATA_PROTECTION_KEYS) 'workloads.json'
-Remove-Item Env:LAPLACE_AUTH_DEV_PRINCIPAL,Env:LAPLACE_API_KEY,Env:LAPLACE_VERIFICATION_TOKEN -ErrorAction SilentlyContinue
+Remove-Item Env:LAPLACE_AUTH_DEV_PRINCIPAL,Env:LAPLACE_API_KEY,Env:LAPLACE_API_KEY_FILE,Env:LAPLACE_VERIFICATION_TOKEN,Env:BAO_TOKEN,Env:VAULT_TOKEN -ErrorAction SilentlyContinue
 $receipt = [ordered]@{ source=$SourcePath; revision=(& git -C $SourcePath rev-parse HEAD); dirty_source=[bool]@(& git -C $SourcePath status --porcelain --untracked-files=no);
     build_root=$env:LAPLACE_BUILD_ROOT; base_url=$env:LAPLACE_PUBLIC_BASE_URL; substrate_database=$config.substrate_database;
     application_database=$config.application_database; database_host=$config.database_host; substrate_role=$config.substrate_role;
@@ -104,8 +104,7 @@ try {
     $receipt.cli_path = $env:LAPLACE_CLI_EXE
     $receipt.control_version = 1
     Write-Host "Logs and receipt: $work"
-    & py -3 (Join-Path $SourcePath 'scripts/verify-application-release.py') --base $env:LAPLACE_PUBLIC_BASE_URL --state-file "$work/verification.json" --timeout-seconds 60
-    if ($LASTEXITCODE) { throw "Desktop runtime verification failed; inspect $work" }
+    Invoke-DevelopmentVerification $config $env:LAPLACE_WORKLOAD_POLICY_FILE $SourcePath $env:LAPLACE_PUBLIC_BASE_URL "$work/verification.json"
     $auth = Invoke-RestMethod "$($env:LAPLACE_PUBLIC_BASE_URL)/v1/auth/config"
     $receipt.sign_in_providers = @($auth.providers | ForEach-Object { $_.id })
     if ($receipt.sign_in_providers.Count -eq 0) { throw 'The desktop has no configured sign-in provider.' }

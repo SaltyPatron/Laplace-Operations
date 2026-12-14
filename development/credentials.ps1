@@ -178,19 +178,29 @@ function Get-DevelopmentWorkloadAssertion($Config,[string]$PolicyFile) {
     }
 }
 
+function Invoke-DevelopmentVerification($Config, $PolicyFile, $SourcePath, $BaseUrl, $StateFile) {
+    $child = @{
+        LAPLACE_API_KEY=$null
+        LAPLACE_API_KEY_FILE=$null
+        LAPLACE_OPERATOR_TOKEN=$null
+        BAO_TOKEN=$null
+        VAULT_TOKEN=$null
+        LAPLACE_DB=$null
+        LAPLACE_APP_DB=$null
+        LAPLACE_VERIFICATION_TOKEN=Get-DevelopmentWorkloadAssertion $Config $PolicyFile
+    }
+    foreach ($name in [Environment]::GetEnvironmentVariables().Keys) {
+        if ($name -like 'LAPLACE_AUTH_*_CLIENT_SECRET') { $child[$name]=$null }
+    }
+    $null=Invoke-Program py @('-3',(Join-Path $SourcePath 'scripts/verify-application-release.py'),
+        '--base',$BaseUrl,'--state-file',$StateFile,'--timeout-seconds','60') -TimeoutSeconds 90 -Environment $child
+}
+
 function Get-DevelopmentSecrets($Config) {
     $paths = Get-DevelopmentSecretPaths $Config
     $records = @{}
     if (-not (Test-Path -LiteralPath (Get-DevelopmentCredentialPath $Config))) {
-        $savedAddress = $env:BAO_ADDR
-        try {
-            $env:BAO_ADDR = Get-DevelopmentBaoAddress $Config
-            foreach ($key in $paths.Keys) {
-                $records[$key] = (Invoke-Program bao @('kv','get','-format=json',$paths[$key]) | ConvertFrom-Json).data.data
-            }
-        } catch { throw 'Desktop credentials are unavailable. Run bao login locally, then ./laplace.ps1 enroll-development once. Do not put tokens in source or machine.env.' }
-        finally { $env:BAO_ADDR = $savedAddress }
-        return $records
+        throw 'Missing desktop workload enrollment. Use laplace.ps1 enroll-development to provision this installation.'
     }
     $token = New-DevelopmentBaoSession $Config
     try {

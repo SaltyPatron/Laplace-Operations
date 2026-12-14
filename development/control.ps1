@@ -63,14 +63,9 @@ try {
                 process_started_utc=$active.record.process_started_utc;revision=$active.record.revision;
                 source=$SourcePath;run_directory=$active.directory;verification_directory=$work;
                 started_utc=[DateTime]::UtcNow.ToString('o');reused_running_instance=$true}
-            $savedToken=$env:LAPLACE_VERIFICATION_TOKEN
             try {
-                if(-not $savedToken -and -not $env:LAPLACE_API_KEY){
-                    $keys=Initialize-DevelopmentKeyRing
-                    $env:LAPLACE_VERIFICATION_TOKEN=Get-DevelopmentWorkloadAssertion $config (Join-Path (Split-Path $keys) 'workloads.json')
-                }
-                $null=Invoke-Program py @('-3',(Join-Path $SourcePath 'scripts/verify-application-release.py'),
-                    '--base',$active.record.base_url,'--state-file',"$work/verification.json",'--timeout-seconds','60') -TimeoutSeconds 90
+                $keys=Initialize-DevelopmentKeyRing
+                Invoke-DevelopmentVerification $config (Join-Path (Split-Path $keys) 'workloads.json') $SourcePath $active.record.base_url "$work/verification.json"
                 $auth=Invoke-RestMethod "$($active.record.base_url)/v1/auth/config" -TimeoutSec 10
                 $verification.sign_in_providers=@($auth.providers | ForEach-Object { $_.id })
                 if (-not $verification.sign_in_providers.Count) { throw 'The desktop has no configured sign-in provider.' }
@@ -80,7 +75,6 @@ try {
                 }
                 $verification.status='verified'
             } finally {
-                $env:LAPLACE_VERIFICATION_TOKEN=$savedToken
                 $verification.finished_utc=[DateTime]::UtcNow.ToString('o')
                 $verification | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$work/receipt.json"
             }
