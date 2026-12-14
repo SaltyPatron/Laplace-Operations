@@ -27,6 +27,21 @@ def read_list(path=LIST):
     return rows
 
 
+def published(rows):
+    """Keep release membership beside the source selection. Local roots never enter the publisher."""
+    groups = {}
+    for row in rows:
+        key = row["release"]
+        if key == "-":
+            continue
+        if row["purpose"] == "local" or not re.fullmatch("[a-z0-9][a-z0-9.-]+", key):
+            raise ValueError(f"Invalid release for {row['source']}")
+        groups.setdefault(key, []).append(row["source"])
+    if not groups:
+        raise ValueError("No releases in the selected catalog")
+    return groups
+
+
 def check_order(rows, sources):
     known = set()
     for row in rows:
@@ -52,6 +67,8 @@ def summarize(lines, names):
         state = re.match(r"^\s*\d+\s+([a-z0-9-]+)\s+(.+?)(?:\s{2,}|$)", line.rstrip())
         if state and state[1] in result:
             result[state[1]]["status"] = state[2]
+            if state[2] != "planned":
+                result[state[1]]["detail"] = line[state.end():].strip()
         if current is not None:
             recipe = re.fullmatch(r"\s+([\w.-]+)\s+(\d+) files?\s*", line)
             if recipe:
@@ -109,34 +126,44 @@ def report(args, work):
     check_order(rows, sources)
     public = [row["source"] for row in rows if row["purpose"] != "local"]
     inputs = nullcontext(Path(env["LAPLACE_DATA"]))
-    if args.snapshot:
+    if args.snapshot or args.published:
         if host != "hart-cloud":
             raise ValueError("Remote snapshots are only read in the cloud region")
-        from cloud_corpus import load_snapshot, mounted
-        release = load_snapshot(args.snapshot)
-        inputs = mounted(release, work)
-        public = [name for name in public if name in release["sources"]]
+        from cloud_corpus import load_snapshot, published_releases, release_roots
+        releases = (published_releases(rows, Path(env["LAPLACE_RECIPES"])) if args.published
+                    else [load_snapshot(path) for path in args.snapshot])
+        inputs = release_roots(releases, work)
+        public = [name for name in public if any(name in r["sources"] for r in releases)]
     names = [name for name in public if not args.select or name in args.select]
     if not names or set(args.select or []) - set(names):
         raise ValueError("No such public source in this selection")
     with inputs as root:
         env["LAPLACE_DATA"] = str(root)
-        return inspect(prefix, env, cmd, names, sources, args, root)
+        return inspect(prefix, env, cmd, names, sources, args, root, public)
 
 
-def inspect(prefix, env, cmd, names, sources, args, root):
+def inspect(prefix, env, cmd, names, sources, args, root, public):
     if args.inspect:
-        paths = [(root / name).resolve(strict=True) for name in args.inspect]
-        if len(set(paths))!=len(paths) or any(not p.is_relative_to(root) or not p.is_file() for p in paths):
+        paths = [root / name for name in args.inspect]
+        allowed = root.resolve()
+        resolved = [p.resolve(strict=True) for p in paths]
+        if len(set(resolved))!=len(paths) or any(not p.is_relative_to(allowed) or not p.is_file() for p in resolved):
             raise ValueError("Expected distinct corpus files")
         return subprocess.run([*cmd, "--no-load", "-j", str(args.threads), *map(str,paths)],
                               env=env, cwd=root).returncode
+    required = set(names)
+    for name in reversed(public):
+        if name in required:
+            required.update(sources[name]["after"])
+    missing = sorted(required - set(public))
+    names = [name for name in public if name in required]
     with subprocess.Popen([*cmd, "--plan", "-j", "1", *names], env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1) as process:
         result = summarize(process.stdout, names)
     print(json.dumps(dict(host=args.host, candidate=args.candidate, release=(prefix / "lib/.laplace-source-revision").read_text().strip(),
-                          catalog=len(sources), plan_exit=process.returncode, planned=result), indent=2))
-    return process.returncode or int(any(row["status"] != "planned" for row in result.values()))
+                          catalog=len(sources), plan_exit=process.returncode, missing_dependencies=missing,
+                          planned=result), indent=2))
+    return process.returncode or int(bool(missing) or any(row["status"] != "planned" for row in result.values()))
 
 
 if __name__ == "__main__":
@@ -144,7 +171,9 @@ if __name__ == "__main__":
     parser.add_argument("host", choices=["hart-cloud", "hart-server"])
     parser.add_argument("--worker", action="store_true")
     parser.add_argument("--candidate", action="store_true", help="Test checkout source selections and WordNet registries without changing the installation")
-    parser.add_argument("--snapshot", type=Path)
+    releases = parser.add_mutually_exclusive_group()
+    releases.add_argument("--snapshot", type=Path, action="append", help="Repeat for dependencies in separate pinned releases")
+    releases.add_argument("--published", action="store_true", help="Read all releases named by corpus-v1.tsv")
     parser.add_argument("--native-base", default="HEAD", help="Installed Native revision for candidate registry deltas")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--select", nargs="+", help="Plan a source subset in dependency order")
@@ -163,10 +192,14 @@ if __name__ == "__main__":
     script = "acceptance/corpus_plan.py"
     inputs = list(package("Laplace-Operations", OPS, [script, LIST.name]))
     argv = ["ionice", "-c", "3", "nice", "-n", "19", "python3", "-B", script, args.host, "--worker"]
-    if args.snapshot:
-        inputs += list(package("Laplace-Operations", OPS, ["acceptance/cloud_corpus.py", "acceptance/publisher_fetch.py"]))
-        inputs.append(("Laplace-Operations/snapshot.json", args.snapshot.read_bytes()))
-        argv.extend(["--snapshot", "snapshot.json"])
+    if args.published:
+        inputs += list(package("Laplace-Operations", OPS, [f"cloud/{key}.json" for key in published(read_list())]))
+        argv.append("--published")
+    if args.snapshot or args.published:
+        inputs += list(package("Laplace-Operations", OPS, ["acceptance/cloud_corpus.py", "acceptance/publisher_fetch.py", "data.tsv"]))
+        for i, path in enumerate(args.snapshot or []):
+            inputs.append((f"Laplace-Operations/snapshot-{i}.json", path.read_bytes()))
+            argv.extend(["--snapshot", f"snapshot-{i}.json"])
     if args.candidate:
         if args.native_base!="HEAD" and not re.fullmatch("[a-f0-9]{7,40}",args.native_base):
             parser.error("Expected a Native commit id")
@@ -179,7 +212,7 @@ if __name__ == "__main__":
                        ("Laplace-Operations/candidate/registries.json",json.dumps(expected).encode())])
         inputs.extend(package("Laplace-Operations/candidate", OPS.parent / "Laplace-Engine",
                               ["recipes/iso-639/source", "recipes/wiktionary/source", "recipes/wn-lmf.recipe",
-                               "recipes/conceptnet/source", "recipes/tatoeba/source"]))
+                               "recipes/conceptnet/source", "recipes/tatoeba/source", "recipes/wsd-evaluation-framework/source"]))
         argv.append("--candidate")
     if args.select:
         argv.extend(["--select", *args.select])

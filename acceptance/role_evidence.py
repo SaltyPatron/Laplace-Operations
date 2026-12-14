@@ -66,8 +66,43 @@ JAPANESE = (
 )
 
 
-def language_evidence(query):
+def predicate_spans(case):
+    """Use only successful clause analyses. Unvisited clauses can have a zero index."""
+    binding = case.get("binding") or {}
+    occurrences = {v["index"]: v for v in case.get("occurrences") or []}
+    data = case["prompt"].encode("utf8")
+    for analysis in binding.get("analyses", [])[:binding.get("parsed", 0)]:
+        part = occurrences[analysis["predicate_index"]]
+        start = part["offset"]
+        end = start + part["length"]
+        if not 0 <= start < end <= len(data) or not re.fullmatch("[a-f0-9]{32}", part["id"]):
+            raise ValueError("Invalid predicate occurrence")
+        yield dict(index=part["index"], start=start, end=end, id=part["id"],
+                   surface=data[start:end].decode("utf8"))
+
+
+def align_forms(case, forms):
+    """Report which attested verb forms overlap each predicate, without choosing a parse."""
+    data = case["prompt"].encode("utf8")
+    for span in case["predicate_spans"]:
+        matches = []
+        for form in forms:
+            if form["relation"] != "lemma":
+                continue
+            word = form["word"].encode("utf8")
+            start = data.find(word, max(0, span["start"] - len(word) + 1))
+            while word and 0 <= start < span["end"]:
+                end = start + len(word)
+                matches.append(dict(start=start, end=end, word=form["word"], lemma=form["value"],
+                                    exact=(start, end, form["word_id"]) == (span["start"], span["end"], span["id"]),
+                                    claim=form["claim"], witness=form["witness"]))
+                start = data.find(word, start + 1)
+        span["overlapping_forms"] = matches
+
+
+def language_evidence(query, cases=()):
     """Distinguish input corruption, segmentation and missing witness paths."""
+    observed = ",".join(f"'{key}'" for key in sorted({s["id"] for c in cases for s in c.get("predicate_spans", [])}))
     values = ",".join(f"({i},convert_from(decode('{p.encode().hex()}','hex'),'UTF8'))"
                       for i, (p, _, _) in enumerate(JAPANESE))
     return query(f"""
@@ -81,19 +116,73 @@ def language_evidence(query):
         probes AS (SELECT w,label,laplace_compose(ARRAY[w.id,t.id]) claim FROM words w CROSS JOIN tags t),
         attest AS (SELECT p.*,s.name,s.witness FROM probes p JOIN attestation a USING(claim)
             JOIN laplace_witnesses_named() s USING(witness) WHERE a.claim<>a.witness),
-        forms AS (SELECT w.w,w.id,rel,h.entity,laplace_parts(h.path) parts
-            FROM words w CROSS JOIN unnest(ARRAY['lemma','sense']) rel
+        seeds AS (SELECT w,id FROM words WHERE w IN
+            ('あげ','あげる','もらっ','もらう','渡し','渡す','受け取っ','受け取る')
+            UNION SELECT word,laplace_id(word) FROM unnest(ARRAY['give','receive']) word
+            UNION SELECT laplace_text(key),key FROM unnest(ARRAY[{observed}]::blake3[]) key),
+        forms AS MATERIALIZED (
+            SELECT w.w,w.id,rel,h.entity,k[3] target,s.name,a.witness
+            FROM seeds w CROSS JOIN unnest(ARRAY['lemma','sense']) rel
             CROSS JOIN LATERAL laplace_holders(ARRAY[w.id], ARRAY[laplace_id(rel)],false,
-                -1::smallint,-1,1::smallint) h WHERE w.w IN
-                ('あげ','あげる','もらっ','もらう','渡し','渡す','受け取っ','受け取る'))
+                -1::smallint,-1,1::smallint) h
+            CROSS JOIN LATERAL (SELECT laplace_parts(h.path) k) f
+            JOIN attestation a ON a.claim=h.entity AND a.games>0
+            JOIN laplace_witnesses_named() s USING(witness)
+            WHERE cardinality(k)=3 AND k[1]=w.id AND k[2]=laplace_id(rel)),
+        candidates AS (
+            SELECT id FROM seeds UNION SELECT target FROM forms WHERE rel='lemma'),
+        lexical AS MATERIALIZED (
+            SELECT id AS word,sense_parts[2] tag,sense_parts[3] concept,e.entity sense,h.entity claim,
+                   s.name,a.witness,coalesce(a.lineage,s.lineage) lineage,c.matches,c.rating
+            FROM candidates
+            CROSS JOIN LATERAL laplace_holders(ARRAY[id], ARRAY[laplace_id('lexical sense')],false,
+                -1::smallint,-1,1::smallint) h
+            CROSS JOIN LATERAL (SELECT laplace_parts(h.path) k) f
+            CROSS JOIN LATERAL laplace_physicalities(k[3:3]) e
+            CROSS JOIN LATERAL (SELECT laplace_parts(e.path) sense_parts) v
+            JOIN attestation a ON a.claim=h.entity AND a.games>0
+            JOIN laplace_witnesses_named() s USING(witness)
+            LEFT JOIN consensus c ON c.claim=h.entity
+            WHERE k=ARRAY[id,laplace_id('lexical sense'),e.entity]
+              AND cardinality(sense_parts)=3 AND sense_parts[1]=id),
+        concepts AS (SELECT DISTINCT concept FROM lexical),
+        rolesets AS MATERIALIZED (
+            SELECT DISTINCT k[1] anchor,p.entity pbclaim,w.witness,w.lineage
+            FROM laplace_containers(ARRAY[laplace_id('give.01')],'{{}}'::smallint[]) p
+            CROSS JOIN LATERAL (SELECT laplace_parts(p.path) k) f
+            JOIN attestation a ON a.claim=p.entity AND a.games>0
+            JOIN laplace_witnesses_named() w USING(witness)
+            WHERE w.name='Predicate Matrix v1.3' AND cardinality(k)=2 AND k[2]=laplace_id('give.01')),
+        -- A shared anchor alone permits unrelated rows to be joined. Require both exact
+        -- pair claims and the argument evidence in one ordered source record.
+        records AS MATERIALIZED (
+            SELECT r.*,concept,a.claim iliclaim,rec.entity record,laplace_parts(rec.path) members
+            FROM rolesets r CROSS JOIN concepts
+            JOIN attestation a ON a.claim=laplace_compose(ARRAY[anchor,concept])
+                AND a.witness=r.witness AND a.games>0
+            CROSS JOIN LATERAL laplace_containers(ARRAY[pbclaim,a.claim],'{{}}'::smallint[]) rec
+            WHERE (laplace_parts(rec.path))[1]=anchor AND pbclaim=ANY(laplace_parts(rec.path))
+                AND a.claim=ANY(laplace_parts(rec.path))),
+        evidence AS MATERIALIZED (
+            SELECT r.record,r.witness,p.entity,k[2] relation,k[3] value
+            FROM records r CROSS JOIN LATERAL laplace_physicalities(r.members) p
+            CROSS JOIN LATERAL (SELECT laplace_parts(p.path) k) f
+            JOIN attestation a ON a.claim=p.entity AND a.witness=r.witness AND a.games>0
+            WHERE cardinality(k)=3 AND k[1]=anchor
+              AND k[2] IN (laplace_id('argument'),laplace_id('thematic role')))
         SELECT json_build_object('prompts',(SELECT json_agg(laplace_text_id(v)::text ORDER BY i) FROM inputs),
             'tags',(SELECT json_agg(json_build_object('word',w,'tag',label,'claim',claim::text,
                 'source',name,'witness',witness::text) ORDER BY w,label,witness) FROM attest),
-            'forms',(SELECT json_agg(json_build_object('word',w,'relation',rel,'value',laplace_text(f.parts[3]),
-                'claim',f.entity::text,'source',s.name,'witness',a.witness::text) ORDER BY w,rel,f.entity)
-                FROM forms f JOIN attestation a ON a.claim=f.entity AND a.claim<>a.witness
-                JOIN laplace_witnesses_named() s USING(witness)
-                WHERE cardinality(f.parts)=3 AND f.parts[1]=f.id AND f.parts[2]=laplace_id(rel)));
+            'forms',(SELECT json_agg(json_build_object('word',w,'word_id',id,'relation',rel,'value',laplace_text(target),
+                'claim',entity,'source',name,'witness',witness) ORDER BY w,rel,entity,witness) FROM forms),
+            'lexical',(SELECT json_agg(json_build_object('word',laplace_text(word),'tag',laplace_text(tag),
+                'concept',laplace_text(concept),'sense',sense,'claim',claim,'source',name,'witness',witness,
+                'lineage',lineage,'matches',matches,'rating',rating) ORDER BY word,tag,concept,witness) FROM lexical),
+            'matrix',(SELECT json_agg(json_build_object('concept',laplace_text(concept),'anchor',anchor,
+                'roleset',pbclaim,'ili',iliclaim,'record',record,'witness',witness,'lineage',lineage,
+                'claims',(SELECT json_agg(json_build_array(laplace_text(e.relation),laplace_text(e.value),e.entity)
+                    ORDER BY e.relation,e.entity) FROM evidence e WHERE e.record=r.record AND e.witness=r.witness))
+                ORDER BY concept,record,witness) FROM records r));
     """)
 
 # The expected transfer map is from the input SemLink instances/pb-vn2.json.
@@ -542,10 +631,6 @@ def evaluate(config, coverage_only, variants=False, japanese=False, mcp=None):
             tests.extend(VARIANTS)
         if japanese:
             tests = JAPANESE
-            try:
-                report["language"] = language_evidence(query)
-            except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
-                report["errors"].append(str(exc))
         for i, (prompt, expected, ordinal) in enumerate(tests):
             receipt = Path(tmp) / f"turn-{i}.jsonl"
             case = dict(prompt=prompt, expected=expected)
@@ -591,15 +676,24 @@ def evaluate(config, coverage_only, variants=False, japanese=False, mcp=None):
                     answer = case["text"].strip().rstrip(".").strip()
                     case["matched"] = case["disposition"].startswith("complete") and (
                         answer == expected or (expected == "book" and answer == "a book"))
-                if japanese and "language" in report:
-                    case["input_verified"] = case["prompt_id"] == report["language"]["prompts"][i]
-                    case["matched"] &= case["input_verified"]
+                if japanese:
+                    case["predicate_spans"] = list(predicate_spans(case))
                 if ordinal is not None:
                     case["matched"] &= (case["binding"] or {}).get("answer_index") == ordinal
             except (AssertionError, OSError, KeyError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 case["error"] = str(exc)
                 if isinstance(exc, subprocess.TimeoutExpired):
                     break
+    if japanese:
+        try:
+            language = report["language"] = language_evidence(query, report["cases"])
+            for i, case in enumerate(report["cases"]):
+                if "predicate_spans" in case:
+                    case["input_verified"] = case["prompt_id"] == language["prompts"][i]
+                    case["matched"] &= case["input_verified"]
+                    align_forms(case, language["forms"] or [])
+        except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            report["errors"].append(str(exc))
     try:
         report["claims"] = read_claims(query, report["cases"])
         for case in report["cases"]:

@@ -17,6 +17,9 @@ import corpus_plan
 import corpus_duplicates
 import corpus_languages
 import ud_audit
+import unicode_evidence
+sys.path.insert(0, str(corpus.OPS / "cloud"))
+import publisher
 
 
 class CloudCorpus(unittest.TestCase):
@@ -89,6 +92,44 @@ class CloudCorpus(unittest.TestCase):
         for broken in (rows[::-1],rows[:-1]):
             with self.assertRaises(ValueError):
                 corpus_plan.check_order(broken,catalog)
+
+    def test_published_selection(self):
+        rows = corpus_plan.read_list()
+        pins = corpus_plan.published(rows)
+        seen = set()
+        for key, names in pins.items():
+            pin = json.loads((corpus.OPS / "cloud" / (key + ".json")).read_text())
+            self.assertNotIn(pin["release"], seen)
+            self.assertRegex(pin["manifest_sha256"], r"^[0-9a-f]{64}$")
+            seen.add(pin["release"])
+        with self.assertRaises(ValueError):
+            corpus_plan.published([dict(source="workspace-code", purpose="local", release="public")])
+        plan = corpus_plan.summarize(["1   abc      not begun             it comes after def\n"], ["abc"])
+        self.assertEqual(plan["abc"]["detail"], "it comes after def")
+
+    def test_publisher_xz(self):
+        folder = self.source / ".archive"
+        folder.mkdir()
+        data = b"lexicon"
+        name = "Example/omw-2.0/word.xml"
+        with tarfile.open(folder / "word.tar.xz", "w:xz") as tar:
+            member = tarfile.TarInfo("omw-2.0/word.xml")
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+        manifest = {"declarations": [["Example","archive","https://example.org/word.tar.xz","."]],
+                    "files": {name:[len(data),hashlib.sha256(data).hexdigest()]}}
+        self.assertEqual(publisher.archive_members(self.root, manifest), {name:"Example/.archive/word.tar.xz"})
+        manifest["files"][name][0] += 1
+        with self.assertRaises(ValueError):
+            publisher.archive_members(self.root, manifest)
+
+    def test_description_operands(self):
+        def parse(text):
+            return unicode_evidence.description(text, {"⿰":2,"⿱":2,"⿿":1,"⿲":3}, set(map(ord,"花山化艹一")))
+        self.assertEqual(parse("⿰山花"), ["⿰","山","花"])
+        self.assertEqual(parse("⿲山⿱艹化⿿花"), ["⿲","山",["⿱","艹","化"],["⿿","花"]])
+        for text in ("⿰花","⿱艹化一","⿰山?"):
+            self.assertIsNone(parse(text))
 
     def test_annotation_counts(self):
         raw = ("# text = Cats run and jump\n"

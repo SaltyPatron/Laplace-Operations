@@ -99,7 +99,7 @@ EVERYDAY COMMANDS
   laplace-ops inventory -Published    Compare worktrees and branches with GitHub via gh (also accepts -Json)
   laplace-ops cloud status | inspect | provision-disk
   laplace-ops cloud pin -Bucket <regional-bucket-name> -Snapshot <new.json>
-  laplace-ops cloud plan | inspect | ingest [-Snapshot <pinned.json>]
+  laplace-ops cloud plan | inspect | ingest [-Snapshot <pinned.json> | -Published]
   laplace-ops cloud acquire [-Minutes 30] | release -Lease <id>
   laplace-ops unify                   Verify CLI, IIS, UCI, PostgreSQL, and live HTTPS all target 'laplace'
   laplace-ops sources [-Json]         List installed ingest sources, aliases, and file locations
@@ -133,10 +133,10 @@ ADVANCED / LOCAL DEVELOPMENT (http://localhost:5187 & https://dev.hartonomous.co
 '@ | Write-Host
     exit 0
 }
-if ($Published -and $Operation -ne 'inventory') { throw '-Published applies only to inventory' }
+if ($Published -and $Operation -notin 'inventory','cloud') { throw '-Published applies to inventory or cloud' }
 if ($Operation -in 'inventory','cloud') {
     $allowed=@('Operation','RemainingArgs')
-    if ($Operation -eq 'cloud') { $allowed+=@('CloudAction','Minutes','Lease','Snapshot','Bucket') } else { $allowed+=@('Json','Published') }
+    if ($Operation -eq 'cloud') { $allowed+=@('CloudAction','Minutes','Lease','Snapshot','Bucket','Published') } else { $allowed+=@('Json','Published') }
     foreach ($option in $PSBoundParameters.Keys) {
         if ($option -notin $allowed) { throw "$option is not valid for $Operation" }
     }
@@ -150,7 +150,7 @@ if ($Operation -in 'inventory','cloud') {
     }
     if (!$CloudAction -or $RemainingArgs.Count -gt 1) { throw 'Select one cloud action' }
     $options=@{Action=$CloudAction}
-    foreach ($option in 'Minutes','Lease','Snapshot','Bucket') { if ($PSBoundParameters.ContainsKey($option)) { $options[$option]=$PSBoundParameters[$option] } }
+    foreach ($option in 'Minutes','Lease','Snapshot','Bucket','Published') { if ($PSBoundParameters.ContainsKey($option)) { $options[$option]=$PSBoundParameters[$option] } }
     & "$PSScriptRoot/cloud/operator.ps1" @options
     exit $LASTEXITCODE
 }

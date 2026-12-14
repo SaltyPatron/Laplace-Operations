@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory)][ValidateSet('acquire','release','status','inspect','plan','ingest','pin','provision-disk')][string]$Action,
     [ValidateNotNullOrEmpty()][string]$Snapshot,
+    [switch]$Published,
     [ValidatePattern('^[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]$')][string]$Bucket,
     [ValidateRange(1,360)][int]$Minutes = 30,
     [ValidatePattern('^[a-f0-9]{32}$')][string]$Lease,
@@ -24,6 +25,9 @@ if ($Action -notin 'acquire','release' -and $Lease) { throw 'Lease selects an ac
 if ($Action -eq 'pin' -and (!$Snapshot -or !$Bucket)) { throw 'Pin needs a bucket name and a new local snapshot file' }
 if ($Action -ne 'pin' -and $Bucket) { throw 'Bucket applies to pin. Plan and ingest use the bucket pinned in Snapshot.' }
 if ($Snapshot -and $Action -notin 'pin','plan','inspect','ingest') { throw 'Snapshot applies to pin, plan, inspect or ingest' }
+if ($Published -and ($Snapshot -or $Action -notin 'plan','inspect','ingest')) {
+    throw 'Use -Published only with plan, inspect or ingest and omit -Snapshot'
+}
 $sshArgs=@('-o','BatchMode=yes','-o','ConnectTimeout=10',$ControlHost)
 if ($Action -eq 'provision-disk') {
     $source=[IO.File]::ReadAllText("$PSScriptRoot/../storage/cloud-disk.sh").Replace("`r`n","`n")
@@ -34,9 +38,10 @@ if ($Action -eq 'provision-disk') {
     Invoke-Program ssh @('-o','BatchMode=yes','-o','ConnectTimeout=10',$instance,'sudo -n bash -s') $source -TimeoutSeconds 3600
     exit 0
 }
-if ($Snapshot) {
+if ($Snapshot -or $Published) {
     $program="$PSScriptRoot/../acceptance/cloud_corpus.py"
-    $arguments=@($Action,'--snapshot',[IO.Path]::GetFullPath($Snapshot))
+    if ($Published) { $arguments=@($Action,'--published') }
+    else { $arguments=@($Action,'--snapshot',[IO.Path]::GetFullPath($Snapshot)) }
     if ($Bucket) {
         $bucketInfo=Invoke-Program ssh ($sshArgs + "$Gcloud storage buckets describe gs://$Bucket --format=json") | ConvertFrom-Json
         if ($bucketInfo.location -ne ($zone -replace '-[a-z]$','') -or $bucketInfo.location_type -ne 'region' -or

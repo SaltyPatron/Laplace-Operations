@@ -76,6 +76,7 @@ ISO639	file	https://raw.githubusercontent.com/unicode-org/cldr/main/common/suppl
 ISO639	file	https://raw.githubusercontent.com/unicode-org/cldr/main/common/supplemental/supplementalMetadata.xml	cldr/
 OpenEnglishWordNet-{edition}	release	https://api.github.com/repos/globalwordnet/english-wordnet/releases/latest	english-wordnet-*-plus.xml.gz
 CILI	git	https://github.com/globalwordnet/cili	.@a895d7ecb18019dda3443f98901e59d81ce8722b
+OMW-2.0	archive	https://github.com/omwn/omw-data/releases/download/v2.0/omw-2.0.tar.xz	omw-2.0.tar.xz
 PropBank	git	https://github.com/propbank/propbank-frames	propbank-frames/@c66e0ccf28b53f00051b187db83e937b5bee2e32
 VerbNet	git	https://github.com/cu-clear/verbnet	verbnet-cu-clear/@ae8e9cfdc2c0d3414b748763612f1a0a34194cc1
 SemLink	git	https://github.com/cu-clear/semlink	semlink-cu-clear/@2636bf5a4ae9c93b669a1184a8aaae9ca21552d3
@@ -84,7 +85,7 @@ UD-Tools	git	https://github.com/UniversalDependencies/tools	tools/@c616a8ce0e2a5
 Wordnet	archive	https://wordnetcode.princeton.edu/3.0/WordNet-3.0.tar.gz	.
 # FrameNet 1.7 as NLTK redistributes it (CC BY 3.0 per NLTK's index; Berkeley FrameNet's own release is on request); VerbAtlas 1.1.0 as
 # its publisher serves it (CC BY-NC-SA 4.0: the download page asks the licence be accepted; LICENSES.txt is in the archive)
-FrameNet	archive	https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/framenet_v17.zip	.
+FrameNet	archive	https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/corpora/framenet_v17.zip	.
 VerbAtlas-1.1	archive	https://verbatlas.org/downloads/VerbAtlas-1.1.0.zip	.
 # Tatoeba's weekly exports: the publisher keeps only the current week. Taken once: a host that holds an export keeps it, so the
 # tables that cite each other by sentence id are of one week (staging holds 2026-09-03); a host with none takes the current week,
@@ -105,6 +106,13 @@ Tatoeba	once	https://downloads.tatoeba.org/exports/users_sentences.csv	users_sen
 # host with none takes the current one; the record says which. The recipes match raw-wiktextract-data* and kaikki.org-dictionary-*.jsonl.
 Wiktionary	once	https://kaikki.org/dictionary/raw-wiktextract-data.jsonl.gz	raw-wiktextract-data*.jsonl.gz
 Wiktionary	once	https://kaikki.org/dictionary/English/kaikki.org-dictionary-English.jsonl	kaikki.org-dictionary-English*.jsonl
+ConceptNet	file	https://s3.amazonaws.com/conceptnet/downloads/2019/edges/conceptnet-assertions-5.7.0.csv.gz	conceptnet-assertions-5.7.0.csv.gz
+ConceptNet	file	https://raw.githubusercontent.com/wiki/commonsense/conceptnet5/Downloads.md	documentation/Downloads.md
+ConceptNet	file	https://raw.githubusercontent.com/wiki/commonsense/conceptnet5/Edges.md	documentation/Edges.md
+ConceptNet	file	https://raw.githubusercontent.com/wiki/commonsense/conceptnet5/Relations.md	documentation/Relations.md
+ConceptNet	file	https://raw.githubusercontent.com/wiki/commonsense/conceptnet5/URI-hierarchy.md	documentation/URI-hierarchy.md
+NaturalEarth	archive	https://naturalearth.s3.amazonaws.com/5.1.2/10m_cultural/ne_10m_admin_0_countries.zip	.
+NaturalEarth	archive	https://naturalearth.s3.amazonaws.com/5.1.2/10m_cultural/ne_10m_populated_places.zip	.
 # UD 2.19, https://hdl.handle.net/11234/1-6316. Publisher checksum in archive-checks.tsv.
 UD-Treebanks	archive	https://lindat.mff.cuni.cz/repository/server/api/core/bitstreams/134bd6d1-32cc-46f8-97f8-3dd2974c64f0/content	ud-treebanks-v2.19.tgz
 UD-Docs	git	https://github.com/UniversalDependencies/docs	docs-pages-source/@c79f48f3047f7782a3203e139c1163077364dd15
@@ -127,10 +135,6 @@ GeoNames	extract	hierarchy.zip	extracted/
 # name; "unrecorded" where none was kept.
 Atomic	held	unrecorded	ATOMIC10X.jsonl
 Atomic	held	unrecorded	Atomic2020/
-ConceptNet	held	https://s3.amazonaws.com/conceptnet/downloads/2019/edges/conceptnet-assertions-5.7.0.csv.gz	conceptnet-assertions-5.7.0.csv.gz
-ConceptNet	held	https://s3.amazonaws.com/conceptnet/downloads/2019/edges/conceptnet-assertions-5.7.0.csv.gz	assertions.csv
-ConceptNet	held	https://github.com/commonsense/conceptnet5/wiki	documentation/
-OMW-2.0	held	https://github.com/omwn/omw-data/releases/download/v2.0/omw-2.0.tar.xz	omw-2.0/
 OpenSubtitles	held	https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2024/moses/	*-*.txt.zip
 OpenSubtitles	held	https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2024/moses/	extracted/
 PredicateMatrix.v1.3	held	http://adimen.si.ehu.es/web/PredicateMatrix	PredicateMatrix.v1.3.txt
@@ -154,7 +158,7 @@ Safety/SocialChemistry101	held	https://storage.googleapis.com/ai2-mosaic-public/
 # Fetched as every other publisher's archive is (Laplace#1879): kept under the set's .archive and opened into it.
 WSD	archive	http://lcl.uniroma1.it/wsdeval/data/WSD_Evaluation_Framework.zip	.
 # Brown's NLTK tagged distribution opens into Brown/brown, as the source declares.
-Brown	archive	https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/brown.zip	.
+Brown	archive	https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/corpora/brown.zip	.
 # Games/Chess: chess.com player archives (the chess.com published-data API), The Week in Chess issues and LumbrasGigaBase, each
 # PGN opened beside its .zip/.7z (Laplace-Engine recipes chess-com, twic, lumbras-gigabase)
 Games/Chess	held	https://api.chess.com/pub/player/	*.pgn

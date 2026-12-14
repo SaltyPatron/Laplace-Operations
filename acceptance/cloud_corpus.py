@@ -1,6 +1,6 @@
 """Read a pinned GCS release from the installed Engine without a corpus replica."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from fnmatch import fnmatchcase
 import hashlib
 import json
@@ -38,6 +38,24 @@ def load_snapshot(path):
     return snapshot
 
 
+@contextmanager
+def release_roots(snapshots, directory):
+    """Expose independent pinned sets together. No corpus bytes cross the controller."""
+    root = directory / "data"
+    root.mkdir()
+    with ExitStack() as stack:
+        for snapshot in snapshots:
+            prefix = stack.enter_context(verified_release(snapshot))
+            for name in sorted(set(snapshot["sources"].values())):
+                if len(PurePosixPath(name).parts) != 1 or name in (".", "..", "/"):
+                    raise ValueError("Expected a single dataset directory")
+                dest = root / name
+                if dest.is_symlink() or dest.exists():
+                    raise ValueError(f"Conflicting dataset releases for {name}")
+                stack.enter_context(read_only_mount(snapshot, prefix + "/" + name, dest))
+        yield root
+
+
 def validate_release(snapshot):
     if snapshot["schema"] != "laplace.corpus/v1" or not re.fullmatch("[0-9a-f-]{36}", snapshot["release"]):
         raise ValueError("Unknown release format")
@@ -68,7 +86,7 @@ def check_objects(snapshot, prefix):
 
 
 @contextmanager
-def mounted(snapshot, directory):
+def verified_release(snapshot):
     validate_release(snapshot)
     prefix = "corpus/releases/" + snapshot["release"] + "/data"
     stored = json.loads(subprocess.check_output(["gcloud", "storage", "cat",
@@ -76,7 +94,19 @@ def mounted(snapshot, directory):
     if stored != snapshot:
         raise ValueError("The supplied manifest differs from the published release")
     check_objects(snapshot, prefix)
-    mount = directory / "objects"
+    yield prefix
+    check_objects(snapshot, prefix)
+
+
+@contextmanager
+def mounted(snapshot, directory):
+    with verified_release(snapshot) as prefix:
+        with read_only_mount(snapshot, prefix, directory / "objects") as mount:
+            yield mount
+
+
+@contextmanager
+def read_only_mount(snapshot, prefix, mount):
     mount.mkdir()
     subprocess.run(["gcsfuse", "--implicit-dirs", "--o", "ro", "--only-dir", prefix,
                     "--log-severity", "error", snapshot["bucket"], str(mount)], check=True, stdout=subprocess.DEVNULL)
@@ -86,7 +116,6 @@ def mounted(snapshot, directory):
         yield mount
     finally:
         subprocess.run(["fusermount3", "-u", str(mount)], check=True)
-    check_objects(snapshot, prefix)
 
 
 # The first deployment used SHA-addressed tar archives. Keep their replay path
@@ -163,20 +192,41 @@ def archive_sha256(path):
     return digest.hexdigest()
 
 
+def published_releases(rows, recipes):
+    from corpus_plan import published
+    releases = []
+    for key, members in published(rows).items():
+        release = load_snapshot(OPS / "cloud" / (key + ".json"))
+        candidates = sorted(set(release["sources"].values()))
+        if release["sources"] != resolve_sources(members, recipes, OPS / "data.tsv", candidates):
+            raise ValueError(f"Release membership mismatch for {key}")
+        releases.append(release)
+    return releases
+
+
 def worker(args, installation):
     if socket.gethostname().split(".")[0] != installation["host"] or os.geteuid() == 0:
         raise ValueError("Run as the unprivileged cloud operator")
     recipes = Path(installation["machine"]["LAPLACE_INSTALL_PREFIX"]) / "share/laplace/recipes"
     names = installation["required_sources"]
-    snapshot = load_snapshot(args.snapshot)
-    bucket = snapshot["bucket"]
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]", bucket):
-        raise ValueError("Invalid bucket")
-    candidates = list(snapshot.get("objects", snapshot["sources"].values()))
-    selected = resolve_sources(names, recipes, OPS / "data.tsv", candidates)
-    if (snapshot["sources"] != selected or set(candidates) != set(selected.values())
-            or snapshot["order"] != names):
-        raise ValueError("Snapshot and required recipe inputs disagree")
+    if args.published:
+        from corpus_plan import read_list
+        rows = read_list()
+        releases = published_releases(rows, recipes)
+        requested = [row["source"] for row in rows if row["release"] != "-"]
+        if not set(names) <= set(requested):
+            raise ValueError("Publication omits an installation prerequisite")
+        names = requested
+    else:
+        snapshot = load_snapshot(args.snapshot)
+        bucket = snapshot["bucket"]
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]", bucket):
+            raise ValueError("Invalid bucket")
+        candidates = list(snapshot.get("objects", snapshot["sources"].values()))
+        selected = resolve_sources(names, recipes, OPS / "data.tsv", candidates)
+        if (snapshot["sources"] != selected or set(candidates) != set(selected.values())
+                or snapshot["order"] != names):
+            raise ValueError("Snapshot and required recipe inputs disagree")
     command = ["bash", "ingest.sh", "--installed"]
     if args.operation == "plan":
         command.append("--plan")
@@ -188,7 +238,10 @@ def worker(args, installation):
 
     with tempfile.TemporaryDirectory(prefix="laplace-corpus-") as work:
         directory = Path(work).resolve()
-        if "schema" in snapshot:
+        if args.published:
+            with release_roots(releases, directory) as root:
+                run(root)
+        elif "schema" in snapshot:
             with mounted(snapshot, directory) as root:
                 if args.operation == "plan":
                     if inventory(root, selected.values()) != snapshot["files"]:
@@ -204,7 +257,9 @@ def worker(args, installation):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("plan", "inspect", "ingest"))
-    parser.add_argument("--snapshot", type=Path, required=True)
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--snapshot", type=Path)
+    selection.add_argument("--published", action="store_true", help="Use all pinned corpus-v1 sources in dependency order")
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args()
     installation = json.loads((OPS / "installation/hart-cloud.json").read_text())
@@ -215,9 +270,16 @@ def main():
     files = ["acceptance/cloud_corpus.py", "acceptance/publisher_fetch.py", "installation/hart-cloud.json",
              "data.tsv", "operation-lock.sh", "operation-events.sh", "machine-env.py", "laplace.env", "ingest.sh"]
     sources = list(package("Laplace-Operations", OPS, files))
-    argv = ["python3", "-B", files[0], args.operation, "--worker", "--snapshot", "snapshot.json"]
-    manifest = json.loads(args.snapshot.read_text(encoding="utf-8-sig"))
-    sources.append(("Laplace-Operations/snapshot.json", json.dumps(manifest).encode()))
+    argv = ["python3", "-B", files[0], args.operation, "--worker"]
+    if args.published:
+        from corpus_plan import published, read_list
+        sources += list(package("Laplace-Operations", OPS, ["acceptance/corpus_plan.py", "corpus-v1.tsv",
+            *(f"cloud/{key}.json" for key in published(read_list()))]))
+        argv.append("--published")
+    else:
+        argv.extend(["--snapshot", "snapshot.json"])
+        manifest = json.loads(args.snapshot.read_text(encoding="utf-8-sig"))
+        sources.append(("Laplace-Operations/snapshot.json", json.dumps(manifest).encode()))
     result = execute(installation["host"], sources, argv, capture=False, timeout=None)
     sys.exit(result.returncode)
 

@@ -41,7 +41,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--operations", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--reference", type=Path, required=True)
-    parser.add_argument("--scratch", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--scratch", type=Path, help="Fetch from the publisher into an empty directory")
+    mode.add_argument("--snapshot", type=Path, help="Compare against a published inventory without network I/O")
     parser.add_argument("sets", nargs="+")
     args = parser.parse_args()
     declared = {line.split("\t")[0].removesuffix("-{edition}"): line.split("\t")[0] for line in
@@ -55,20 +57,31 @@ def main():
     expected = inventory(reference, roots(reference))
     if not expected:
         parser.error("The reference has no files for these sets")
-    with tempfile.TemporaryDirectory(dir=args.scratch.resolve(strict=True), prefix="publisher-") as work:
-        fresh = Path(work)
-        acquire(args.operations, fresh, args.sets)
-        delivered = roots(fresh)
-        if not all(any(root == name or root.startswith(name + "-") for root in delivered) for name in args.sets):
-            raise SystemExit("Publisher did not deliver all requested sets")
-        actual = inventory(fresh, delivered)
-        changed = sorted(key for key in actual.keys() & expected.keys() if actual[key] != expected[key])
-        print(json.dumps(dict(files=len(actual), bytes=sum(size for size, _ in actual.values()),
-                              matched=sum(actual[key] == expected.get(key) for key in actual),
-                              missing=sorted(expected.keys() - actual.keys()), changed=changed,
-                              extra=sorted(actual.keys() - expected.keys()), fetch_exit=0)))
-        if not actual or actual != expected:
-            raise SystemExit("Publisher inputs do not reproduce the installed corpus")
+    if args.snapshot:
+        snapshot = json.loads(args.snapshot.read_text(encoding="utf-8-sig"))
+        from cloud_corpus import validate_release
+        validate_release(snapshot)
+        selected = {directory for directory in snapshot["sources"].values()
+                    if any(directory == name or directory.startswith(name + "-") for name in args.sets)}
+        actual = {key: value for key, value in snapshot["files"].items() if key.split("/")[0] in selected}
+        delivered = sorted(selected)
+    else:
+        with tempfile.TemporaryDirectory(dir=args.scratch.resolve(strict=True), prefix="publisher-") as work:
+            fresh = Path(work)
+            acquire(args.operations, fresh, args.sets)
+            delivered = roots(fresh)
+            actual = inventory(fresh, delivered)
+    if not all(any(root == name or root.startswith(name + "-") for root in delivered) for name in args.sets):
+        raise SystemExit("Publisher did not deliver all requested sets")
+    changed = sorted(key for key in actual.keys() & expected.keys() if actual[key] != expected[key])
+    print(json.dumps(dict(files=len(actual), bytes=sum(size for size, _ in actual.values()),
+                          matched=sum(actual[key] == expected.get(key) for key in actual),
+                          missing=sorted(expected.keys() - actual.keys()), changed=changed,
+                          extra=sorted(actual.keys() - expected.keys()),
+                          release=snapshot["release"] if args.snapshot else None,
+                          fetch_exit=None if args.snapshot else 0)))
+    if not actual or actual != expected:
+        raise SystemExit("Publisher inputs do not reproduce the installed corpus")
 
 
 if __name__ == "__main__":

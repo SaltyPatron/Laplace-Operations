@@ -12,6 +12,8 @@ from pathlib import Path
 import sys
 import tempfile
 import tarfile
+import threading
+from contextlib import closing, ExitStack
 
 OPS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(OPS / "acceptance"))
@@ -51,7 +53,7 @@ def fetch(sets, rows, work):
 
 
 
-def put(bucket, token, name, path, expected):
+def put(client, bucket, token, name, path, expected):
     # Content-MD5 lets GCS reject an incomplete transfer. SHA-256 binds later reads.
     md5, sha = hashlib.md5(usedforsecurity=False), hashlib.sha256()
     with path.open("rb") as stream:
@@ -65,17 +67,13 @@ def put(bucket, token, name, path, expected):
         url = f"/upload/storage/v1/b/{bucket}/o?" + urllib.parse.urlencode(
             dict(name=name, ifGenerationMatch=0, uploadType="media"))
         stream.seek(0)
-        client = http.client.HTTPSConnection("storage.googleapis.com", timeout=120)
-        try:
-            client.request("POST", url, body=stream, headers={
-                "Authorization": "Bearer " + token, "Content-Type": "application/octet-stream",
-                "Content-Length": str(size), "Content-MD5": digest})
-            response = client.getresponse()
+        client.request("POST", url, body=stream, headers={
+            "Authorization": "Bearer " + token, "Content-Type": "application/octet-stream",
+            "Content-Length": str(size), "Content-MD5": digest})
+        with client.getresponse() as response:
             if response.status != 200:
                 raise RuntimeError(f"GCS HTTP {response.status} for {name}")
             result = json.load(response)
-        finally:
-            client.close()
     if (result["bucket"], result["name"], int(result["size"]), result["md5Hash"]) != (bucket, name, size, digest):
         raise RuntimeError(f"Upload receipt mismatch for {name}")
     return result["generation"]
@@ -84,14 +82,24 @@ def put(bucket, token, name, path, expected):
 def archive_members(directory, manifest):
     members = {}
     for dataset, kind, origin, into in manifest["declarations"]:
-        if kind == "archive" and into.endswith((".tar.gz", ".tgz", ".tar.bz2")):
-            name = Path(into).name
+        if kind == "archive":
+            suffixes = (".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".zip")
+            target = Path(into)
+            if into.endswith(suffixes):
+                name, target = target.name, target.parent
+            else:
+                name = Path(urllib.parse.urlsplit(origin).path).name
             source = f"{dataset}/.archive/{name}"
+        elif kind == "extract":
+            source, target = f"{dataset}/{origin}", Path(into)
+        else:
+            continue
+        if source.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")):
             with tarfile.open(directory / source, "r|*") as archive:
                 for entry in archive:
                     if entry.isdir():
                         continue
-                    path = (Path(dataset) / Path(into).parent / entry.name).as_posix()
+                    path = (Path(dataset) / target / entry.name).as_posix()
                     if not entry.isfile() or path in members or path not in manifest["files"]:
                         raise ValueError(f"Unexpected tar member {path}")
                     with archive.extractfile(entry) as handle:
@@ -100,14 +108,13 @@ def archive_members(directory, manifest):
                         raise ValueError(f"Changed tar member {path}")
                     members[path] = source
             continue
-        if kind != "extract":
-            continue
-        source = f"{dataset}/{origin}"
+        if not source.endswith(".zip"):
+            raise ValueError(f"Unsupported archive {source}")
         with zipfile.ZipFile(directory / source) as archive:
             for entry in archive.infolist():
                 if entry.is_dir():
                     continue
-                path = (Path(dataset) / into / entry.filename).as_posix()
+                path = (Path(dataset) / target / entry.filename).as_posix()
                 if path in members or path not in manifest["files"]:
                     raise ValueError(f"Ambiguous archive member {path}")
                 with archive.open(entry) as handle:
@@ -134,16 +141,27 @@ def publish():
         manifest.update(schema="laplace.corpus/v1", bucket=bucket, release=release,
                         members=archive_members(directory, manifest))
 
+        # Small XML collections share one TLS connection per worker. Keep the
+        # create-only condition for every object, including the final receipt.
+        local = threading.local()
         def upload(name):
-            return put(bucket, token, f"{prefix}/data/{name}", directory / name, manifest["files"][name])
-
+            return put(local.client, bucket, token, f"{prefix}/data/{name}", directory / name,
+                       manifest["files"][name])
         names = sorted(manifest["files"])
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
-            manifest["generations"] = dict(zip(names, executor.map(upload, names)))
+        with ExitStack() as stack:
+            clients = [http.client.HTTPSConnection("storage.googleapis.com", timeout=120) for _ in range(16)]
+            for client in clients:
+                stack.callback(client.close)
+            pool = iter(clients)
+            def connect():
+                local.client = next(pool)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(clients), initializer=connect) as executor:
+                manifest["generations"] = dict(zip(names, executor.map(upload, names)))
         # The release is visible to admission only after every object has a receipt.
         receipt = work / "manifest.json"
         receipt.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
-        generation = put(bucket, token, f"{prefix}/manifest.json", receipt, None)
+        with closing(http.client.HTTPSConnection("storage.googleapis.com", timeout=120)) as client:
+            generation = put(client, bucket, token, f"{prefix}/manifest.json", receipt, None)
         print(f"Published {len(names)} objects, manifest generation {generation}")
 
 

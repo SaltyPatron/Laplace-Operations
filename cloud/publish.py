@@ -2,6 +2,7 @@
 import argparse
 import base64
 import gzip
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -62,10 +63,20 @@ def submit(args):
             raise SystemExit(result.get("statusDetail", "Acquisition failed"))
         time.sleep(5)
     uri = f"gs://{args.bucket}/corpus/releases/{args.release}/manifest.json"
-    manifest = json.loads(subprocess.check_output([args.gcloud, "storage", "cat", uri]))
+    gen = subprocess.check_output([args.gcloud, "storage", "objects", "describe", uri,
+                                   "--format=value(generation)"], text=True).strip()
+    if not re.fullmatch(r"[1-9][0-9]*", gen):
+        raise ValueError("Missing release generation")
+    data = subprocess.check_output([args.gcloud, "storage", "cat", f"{uri}#{gen}"])
+    manifest = json.loads(data)
     if manifest["release"] != args.release or manifest["bucket"] != args.bucket:
         raise ValueError("Wrong acquisition receipt")
-    print(json.dumps(manifest))
+    pin = dict(bucket=args.bucket, release=args.release, manifest_generation=gen,
+               manifest_sha256=hashlib.sha256(data).hexdigest())
+    if args.pin_only:
+        manifest = dict(order=manifest["order"], declarations=manifest["declarations"],
+                        count=len(manifest["files"]), release=manifest["release"])
+    print(json.dumps([pin, manifest]))
 
 
 def main():
@@ -75,14 +86,21 @@ def main():
     parser.add_argument("--release")
     parser.add_argument("--source", action="append", help="Acquire these public recipes independently of admission")
     parser.add_argument("--snapshot", type=Path)
+    parser.add_argument("--pin", type=Path, help="Also write the immutable cloud_corpus.py release reference")
+    parser.add_argument("--pin-only", action="store_true", help="Keep large object inventories off the operator connection")
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch("[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]", args.bucket):
         parser.error("Expected a GCS bucket name")
     if args.worker:
         return submit(args)
-    if not args.snapshot or args.snapshot.exists() or not args.snapshot.parent.is_dir():
+    if args.pin_only and (args.snapshot or not args.pin):
+        parser.error("--pin-only requires --pin and excludes --snapshot")
+    if not args.pin_only and (not args.snapshot or args.snapshot.exists() or not args.snapshot.parent.is_dir()):
         parser.error("Choose a new snapshot path in an existing directory")
+    if args.pin and (args.pin.exists() or not args.pin.parent.is_dir() or
+                     (args.snapshot and args.pin.resolve() == args.snapshot.resolve())):
+        parser.error("Choose a distinct new pin path in an existing directory")
     sys.path.insert(0, str(OPS / "installation"))
     from linux_job import execute, package
     names = args.source or json.loads((OPS / "installation/hart-cloud.json").read_text())["required_sources"]
@@ -96,14 +114,24 @@ def main():
                "--control", args.control, "--bucket", args.bucket]
     if args.release:
         command.extend(["--release", args.release])
+    if args.pin_only:
+        command.append("--pin-only")
     result = execute(args.control, files, command, timeout=1500)
     if result.returncode:
         raise SystemExit(result.returncode)
-    manifest = json.loads(result.stdout)
-    with args.snapshot.open("x", encoding="utf-8") as output:
-        json.dump(manifest, output, sort_keys=True, indent=2)
-        output.write("\n")
-    print(f"Published {len(manifest['files'])} files in release {manifest['release']}")
+    pin, manifest = json.loads(result.stdout)
+    if manifest["order"] != names or manifest["declarations"] != rows:
+        raise ValueError("Published input selection differs from the requested release")
+    if args.snapshot:
+        with args.snapshot.open("x", encoding="utf-8") as output:
+            json.dump(manifest, output, sort_keys=True, indent=2)
+            output.write("\n")
+    if args.pin:
+        with args.pin.open("x", encoding="utf-8") as output:
+            json.dump(pin, output, indent=2)
+            output.write("\n")
+    count = manifest["count"] if args.pin_only else len(manifest["files"])
+    print(f"Published {count} files in release {manifest['release']}")
 
 
 if __name__ == "__main__":

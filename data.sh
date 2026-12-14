@@ -28,9 +28,26 @@ for row in rows:
 landed(){ local set=$1; shift; mkdir -p "$LAPLACE_DATA/$set"; { [ ! -f "$LAPLACE_DATA/$set/.landed" ] || cat "$LAPLACE_DATA/$set/.landed"; printf '%s\n' "$@"; } | grep . | sort -u > "$LAPLACE_DATA/$set/.landed.new"; mv -f "$LAPLACE_DATA/$set/.landed.new" "$LAPLACE_DATA/$set/.landed"; }
 top(){ local p=${1#./}; p=${p%%/*}; printf '%s' "$p"; }                          # the first component of a path under the set
 land(){ local set=$1 into=$2 name=$3; case $into in */) echo "$LAPLACE_DATA/$set/${into#./}$name" ;; .) echo "$LAPLACE_DATA/$set" ;; *) echo "$LAPLACE_DATA/$set/$into" ;; esac; }
+verify_input(){
+  local set=$1 name=$2 f=$3 dataset path bytes checksum digest
+  if [ -f "$here/archive-checks.tsv" ]; then
+    while IFS=$'\t' read -r dataset path bytes checksum; do
+      [[ "$dataset" == "$set" && "$path" == "$name" ]] || continue
+      case $checksum in
+        sha256:*) digest=$(sha256sum < "$f") ;;
+        md5:*) digest=$(md5sum < "$f") ;;
+        *) echo "Unknown publisher checksum for $name" >&2; return 1 ;;
+      esac
+      [[ $(stat -c %s "$f") == "$bytes" && ${digest%% *} == "${checksum#*:}" ]] ||
+        { echo "Publisher archive mismatch: $name" >&2; return 1; }
+    done < "$here/archive-checks.tsv"
+  fi
+}
 fetch_row(){ local set=$1 kind=$2 origin=$3 into=$4 dest
   case $kind in
-    file)   dest=$(land "$set" "$into" "${origin##*/}"); get "$origin" "$dest" "$([ -f "$dest" ] && echo "$dest")" || return 1; landed "$set" "$(top "${dest#"$LAPLACE_DATA/$set/"}")"
+    file)   dest=$(land "$set" "$into" "${origin##*/}"); get "$origin" "$dest" "$([ -f "$dest" ] && echo "$dest")" || return 1
+            verify_input "$set" "${dest#"$LAPLACE_DATA/$set/"}" "$dest" || return 1
+            landed "$set" "$(top "${dest#"$LAPLACE_DATA/$set/"}")"
             printf '  %-28s %s\n' "$set" "${dest#"$LAPLACE_DATA"/}" ;;
     once)   # a publisher that keeps only its current file (a dump replaced in place): a host that holds one already keeps it, so what
             # staging loaded stays what staging holds; a host with none takes the current one. into is the pattern of what counts.
@@ -38,9 +55,9 @@ fetch_row(){ local set=$1 kind=$2 origin=$3 into=$4 dest
             if [ -n "$have" ]; then printf '  %-28s %s held: not fetched again\n' "$set" "${have#"$LAPLACE_DATA/$set/"}"; landed "$set" "$(top "${have#"$LAPLACE_DATA/$set/"}")"
             else local name=${origin##*/}; mkdir -p "$LAPLACE_DATA/$set"
               case $name in
-                *.tar.gz|*.tgz|*.tar.bz2|*.zip)                                   # an archive: kept under .archive, opened into the set
+                *.tar.gz|*.tgz|*.tar.bz2|*.tar.xz|*.zip)                                   # an archive: kept under .archive, opened into the set
                   f=$LAPLACE_DATA/$set/.archive/$name; get "$origin" "$f" || return 1
-                  case $f in *.tar.gz|*.tgz) tar xzf "$f" -C "$LAPLACE_DATA/$set"; members=$(tar tzf "$f") ;; *.tar.bz2) tar xjf "$f" -C "$LAPLACE_DATA/$set"; members=$(tar tjf "$f") ;;
+                  case $f in *.tar.gz|*.tgz|*.tar.bz2|*.tar.xz) tar xf "$f" -C "$LAPLACE_DATA/$set"; members=$(tar tf "$f") ;;
                              *.zip) unzip -q -o -DD "$f" -d "$LAPLACE_DATA/$set"; members=$(unzip -Z1 "$f") ;; esac
                   landed "$set" $(printf '%s\n' "$members" | sed 's|^\./||; s|/.*||' | sort -u) ;;
                 *) get "$origin" "$LAPLACE_DATA/$set/$name" || return 1; landed "$set" "$name" ;;
@@ -67,18 +84,12 @@ fetch_row(){ local set=$1 kind=$2 origin=$3 into=$4 dest
             if [ "${into%/}" = . ]; then landed "$set" '*'; else landed "$set" "$(top "$into")"; fi
             printf '  %-28s %s at %s%s\n' "$set" "${into%/}" "$(git -C "$dest" rev-parse --short HEAD)" "${pin:+ (pinned)}" ;;
     archive) dest=$LAPLACE_DATA/$set; mkdir -p "$dest"; local name=${origin##*/}
-            case $into in *.tgz|*.tar.gz|*.tar.bz2|*.zip) name=${into##*/}; into=${into%/*}; [ "$into" != "$name" ] || into=. ;; esac   # a URL that does not name its file: into names it
+            case $into in *.tgz|*.tar.gz|*.tar.bz2|*.tar.xz|*.zip) name=${into##*/}; into=${into%/*}; [ "$into" != "$name" ] || into=. ;; esac   # a URL that does not name its file: into names it
             [ "$into" = . ] || { dest=$dest/${into%/}; mkdir -p "$dest"; }
             f=$LAPLACE_DATA/$set/.archive/$name
             get "$origin" "$f" "$([ -f "$f" ] && echo "$f")"
-            if [ -f "$here/archive-checks.tsv" ]; then
-              while IFS=$'\t' read -r dataset path bytes checksum; do
-                [[ "$dataset" == "$set" && "$path" == "$name" ]] || continue
-                [[ $(stat -c %s "$f") == "$bytes" && $(md5sum < "$f" | cut -d' ' -f1) == "$checksum" ]] ||
-                  { echo "Publisher archive mismatch: $name" >&2; return 1; }
-              done < "$here/archive-checks.tsv"
-            fi
-            case $f in *.tar.gz|*.tgz) tar xzf "$f" -C "$dest"; members=$(tar tzf "$f") ;; *.tar.bz2) tar xjf "$f" -C "$dest"; members=$(tar tjf "$f") ;;
+            verify_input "$set" "$name" "$f" || return 1
+            case $f in *.tar.gz|*.tgz|*.tar.bz2|*.tar.xz) tar xf "$f" -C "$dest"; members=$(tar tf "$f") ;;
                        *.zip) unzip -q -o -DD "$f" -d "$dest"; members=$(unzip -Z1 "$f") ;; *) echo "  $set: $f is not an archive data.sh opens"; return 1 ;; esac
             if [ "$into" = . ]; then landed "$set" $(printf '%s\n' "$members" | sed 's|^\./||; s|/.*||' | sort -u); else landed "$set" "$(top "$into")"; fi
             printf '  %-28s %s opened\n' "$set" "$name" ;;
