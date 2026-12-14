@@ -241,6 +241,24 @@ assert ' READ ' in pathlib.Path('/proc/self/fdinfo/8').read_text()
             state = self.plan(finish_job=True)
             self.assertTrue(next(entry for entry in state['entries'] if entry['kind'] == 'delivery_work')['retire'])
 
+    def test_claim_is_local_and_cleanup_protects_both_resources(self):
+        lock = self.work / 'locks/host-resource.lock'
+        environment = dict(os.environ, LAPLACE_WORK=str(self.work), LAPLACE_BUILD=str(self.build),
+                           LAPLACE_SRC=str(self.source), LAPLACE_SITE_WORK=str(self.site),
+                           LAPLACE_HOST_LOCK=str(lock), GITHUB_RUN_ID='123', GITHUB_REPOSITORY='owner/repo')
+        command = [sys.executable, storage.__file__, 'begin', '--modular-config', str(self.root / 'absent.json')]
+        with storage.host_lock(lock):
+            result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads((self.site / '.delivery-owner.json').read_text())['run'], '123')
+        with storage.storage_lock('begin', self.work, lock) as busy:
+            self.assertIsNone(busy)
+            with storage.storage_lock('clean', self.work, lock, if_idle=True) as deferred:
+                self.assertEqual(deferred, 'workspace_reservation_busy')
+            with self.assertRaises(BlockingIOError):
+                with storage.storage_lock('begin', self.work, lock):
+                    self.fail('another owner entered the workspace')
+
     def test_new_delivery_cannot_take_ownership_of_pending_recovery(self):
         owner = self.site / '.delivery-owner.json'
         original = json.dumps({'repository': 'owner/repo', 'run': '1'})

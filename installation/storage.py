@@ -348,6 +348,19 @@ def host_lock(path, if_idle=False):
         yield True
 
 
+@contextmanager
+def storage_lock(operation, work, lock, if_idle=False):
+    """Claiming a job writes only its workspace receipt. Cleanup inspects
+    both installed artifacts and that receipt, always in host then work order."""
+    reservation = nullcontext(True) if operation == 'begin' else host_lock(lock, if_idle=if_idle)
+    with reservation as acquired:
+        if not acquired:
+            yield 'host_reservation_busy'
+            return
+        with host_lock(work / '.delivery-owner.lock', if_idle=if_idle) as owned:
+            yield None if owned else 'workspace_reservation_busy'
+
+
 def collect(state):
     if not shutil.rmtree.avoids_symlink_attacks:
         raise ValueError('This platform cannot safely collect directory trees')
@@ -477,9 +490,9 @@ def main():
         raise ValueError('Hosted cleanup runs through the storage GitHub Actions workflow; local cleanup is for developer machines')
     receipt = args.receipt or work / 'operations' / ('storage-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ') + '.json')
     lock = os.environ.get('LAPLACE_HOST_LOCK', os.environ.get('LAPLACE_LOCKS', str(work / 'locks')) + '/host-resource.lock')
-    with host_lock(lock, if_idle=args.if_idle) as acquired:
-        if not acquired:
-            state = dict(status='deferred', reason='host_reservation_busy', removed=[],
+    with storage_lock(args.operation, work, lock, args.if_idle) as busy:
+        if busy:
+            state = dict(status='deferred', reason=busy, removed=[],
                          host=socket.gethostname(), operation=args.operation, finish_job=args.finish_job)
             write_receipt(receipt, state)
             print(json.dumps(dict(status='deferred', reason=state['reason'], receipt=str(receipt), removed=0)))

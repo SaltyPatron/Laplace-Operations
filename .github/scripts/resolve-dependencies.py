@@ -24,7 +24,8 @@ DISPATCH_WORKFLOWS = {
 # change cannot invalidate the runtime that produced the receipt.
 EXCLUDED = (
     '.github/**', '**/*.md', 'tests/**', 'audit/**', 'acceptance/**', 'agents/**',
-    'laplace-ops', 'verify-admitted-data.py', 'sql/verify-admitted-data.sql',
+    'laplace-ops', 'storage/**', 'storage.sh', 'installation/storage.py', 'installation/database-storage.py',
+    'verify-admitted-data.py', 'sql/verify-admitted-data.sql',
     '**/*.ps1', 'installation/package-windows-client.py', 'installation/artifact_store.py',
     'installation/host-locks.py', 'installation/hart-desktop-*.json',
     'development/installation.json', 'components.lock.tsv',
