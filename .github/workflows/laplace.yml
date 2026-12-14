@@ -1,17 +1,11 @@
-# Laplace-Operations on its runner: hart-server, the deployment target every merge to main deploys to — the developer's
-# staging deployment rehearsal. Run on a push to this repository's main, and on a repository_dispatch
-# (main-merged) that Laplace-Native, Laplace-postgres and Laplace-Engine send when their own CI passes on main, so the
-# machine is deployed with every repository at its main. The jobs, on the one runner, one deployment at a time:
+# Runtime changes and component dispatches share the staging runner.
+# The separate verify-deployed operation runs the installed database suites on request.
 #   deploy   the reseed policy (seed-stamp.sh decide), then deploy.sh, or deploy.sh drop when the database is reseeded:
 #            build/install against prepared artifacts, database schema/settings and status (no admission)
 #   checks   mandatory installed extension and Engine/PostgreSQL compatibility after modular activation; no admission
 #   ingest   only when run by hand with `reseed`: ingest.sh, every source of $LAPLACE_SOURCES (laplace.env), and the
 #            stamp written. Deployments on a push or main-merged dispatch never ingest;
 #            the run summary reports the seed-stamp policy.
-#   tests    verify.sh tests: every database check of the deployed revisions (Laplace-postgres's regression cases,
-#            Laplace-Engine's and Laplace-MCP's tests/deployed), against the deployed database through the deployed
-#            programs and the installed extension. The components' own CI has no database; this is where their database
-#            checks run. Each check works under witnesses of its own and forgets them: nothing is made, dropped or emptied
 #   reads    verify.sh reads: laplace status and reads through the indexes
 # The reseed policy: a database carries the stamp of the code it was seeded from (seed-stamp.sh); when Laplace-Native,
 # Laplace-Engine's source or recipes, Laplace-postgres or Operations' floating-point contract change, the stamp
@@ -30,6 +24,8 @@ on:
       - 'tests/**'
       - 'audit/**'
       - 'acceptance/**'
+      - 'agents/**'
+      - 'laplace-ops'
       - 'verify-admitted-data.py'
       - 'sql/verify-admitted-data.sql'
       - '**/*.ps1'
@@ -112,6 +108,7 @@ jobs:
       mcp: ${{ steps.refs.outputs.mcp }}
       uci: ${{ steps.refs.outputs.uci }}
       salty_suite: ${{ steps.refs.outputs.salty_suite }}
+      inputs: ${{ steps.refs.outputs.inputs }}
       current: ${{ steps.current.outputs.current }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -132,18 +129,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.LAPLACE_CHECKOUT }}
         run: python3 .github/scripts/resolve-dependencies.py
-      # Every run deploys the version lock (a merged component's dispatch replaces only its own row), so a run whose
-      # revisions are already deployed and verified (the tests job records them) has nothing to do. A manual dispatch
-      # always runs.
-      - name: Are these exact revisions already deployed and verified?
+      - name: Compare runtime inputs and check the installed database before reusing a release
         id: current
         env:
           EVENT: ${{ github.event_name }}
-          KEY: "operations=${{ github.sha }} native=${{ steps.refs.outputs.native }} postgres=${{ steps.refs.outputs.postgres }} engine=${{ steps.refs.outputs.engine }} mcp=${{ steps.refs.outputs.mcp }} uci=${{ steps.refs.outputs.uci }} salty_suite=${{ steps.refs.outputs.salty_suite }}"
+          KEY: "inputs=${{ steps.refs.outputs.inputs }} native=${{ steps.refs.outputs.native }} postgres=${{ steps.refs.outputs.postgres }} engine=${{ steps.refs.outputs.engine }} mcp=${{ steps.refs.outputs.mcp }} uci=${{ steps.refs.outputs.uci }} salty_suite=${{ steps.refs.outputs.salty_suite }}"
         run: |
           . ./laplace.env
           record="$LAPLACE_WORK/deployed-revisions"
-          if [ "$EVENT" != workflow_dispatch ] && [ "$EVENT" != workflow_call ] && [ -f "$record" ] && [ "$(cat "$record")" = "$KEY" ]; then
+          if [[ "$EVENT" == push || "$EVENT" == repository_dispatch ]] && [[ -r "$record" && "${{ steps.refs.outputs.locked }}" == true ]] &&
+             [[ "$(cut -d' ' -f2- "$record")" == "$KEY" ]] && ./verify.sh deployment && ./verify.sh reads; then
             echo "current=true" >> "$GITHUB_OUTPUT"
             echo "Already deployed and verified: $KEY; nothing to do" | tee -a "$GITHUB_STEP_SUMMARY"
           else
@@ -287,24 +282,6 @@ jobs:
         run: ./Laplace-Operations/ingest.sh
       - name: the database holds the stamp it was seeded from
         run: ./Laplace-Operations/seed-stamp.sh seeded
-  # The deployed revisions' own database tests: reported, never a gate on the lock or on promotion.
-  tests:
-    needs: [resolve, deploy, checks, ingest]
-    if: always() && needs.deploy.result == 'success' && needs.checks.result == 'success' && needs.ingest.result != 'failure' && needs.ingest.result != 'cancelled'
-    runs-on: [self-hosted, laplace, Laplace-Operations, staging]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with: { persist-credentials: false, path: Laplace-Operations, clean: false }
-      # The checks are the deployed revisions' own: the same commits deploy built and installed.
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with: { persist-credentials: false, repository: "${{ github.repository_owner }}/Laplace-postgres", ref: "${{ needs.deploy.outputs.postgres }}", path: Laplace-postgres, token: "${{ secrets.LAPLACE_CHECKOUT }}", clean: false }
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with: { persist-credentials: false, repository: "${{ github.repository_owner }}/Laplace-Engine", ref: "${{ needs.deploy.outputs.engine }}", path: Laplace-Engine, token: "${{ secrets.LAPLACE_CHECKOUT }}", clean: false }
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with: { persist-credentials: false, repository: "${{ github.repository_owner }}/Laplace-MCP", ref: "${{ needs.resolve.outputs.mcp }}", path: Laplace-MCP, token: "${{ secrets.LAPLACE_CHECKOUT }}", clean: false }
-      - name: the database checks of the deployed revisions, against the deployed database
-        run: ./Laplace-Operations/verify.sh tests
   reads:
     needs: [deploy, checks, ingest]
     if: always() && needs.deploy.result == 'success' && needs.checks.result == 'success' && needs.ingest.result != 'failure' && needs.ingest.result != 'cancelled'
@@ -325,7 +302,7 @@ jobs:
         with: { persist-credentials: false, path: Laplace-Operations, clean: false }
       - name: Record the revisions this deployment verified
         env:
-          KEY: "operations=${{ github.sha }} native=${{ needs.resolve.outputs.native }} postgres=${{ needs.resolve.outputs.postgres }} engine=${{ needs.resolve.outputs.engine }} mcp=${{ needs.resolve.outputs.mcp }} uci=${{ needs.resolve.outputs.uci }} salty_suite=${{ needs.resolve.outputs.salty_suite }}"
+          KEY: "operations=${{ github.sha }} inputs=${{ needs.resolve.outputs.inputs }} native=${{ needs.resolve.outputs.native }} postgres=${{ needs.resolve.outputs.postgres }} engine=${{ needs.resolve.outputs.engine }} mcp=${{ needs.resolve.outputs.mcp }} uci=${{ needs.resolve.outputs.uci }} salty_suite=${{ needs.resolve.outputs.salty_suite }}"
         run: |
           . ./Laplace-Operations/laplace.env
           printf '%s' "$KEY" > "$LAPLACE_WORK/deployed-revisions.tmp" && mv "$LAPLACE_WORK/deployed-revisions.tmp" "$LAPLACE_WORK/deployed-revisions"

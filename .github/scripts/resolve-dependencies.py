@@ -1,9 +1,7 @@
-"""Resolve one immutable component release from the version lock, preserving a dispatch's exact commit.
-
-components.lock.tsv holds the revisions staging last deployed and verified. A deployment takes every component from
-it; a component's main-merged dispatch replaces only that component's row (never moving it backwards); an operator's
-dispatch with advance=true takes every component's main. After the deployment's tests pass, `write-lock` records the
-verified set in the lock (laplace.yml commits it)."""
+"""Resolve a component set for staging. Coalesce successful component dispatches
+without making one component wait for an unrelated, unqualified main revision.
+Staging records this set only after installation, compatibility and live reads."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,11 +14,64 @@ import urllib.request
 
 COMPONENTS = {'native': 'Laplace-Native', 'postgres': 'Laplace-postgres', 'engine': 'Laplace-Engine', 'mcp': 'Laplace-MCP', 'uci': 'Laplace-UCI', 'salty_suite': 'Salty-Suite'}
 LOCK = Path(__file__).resolve().parents[2] / 'components.lock.tsv'
+DISPATCH_WORKFLOWS = {
+    'native': 'laplace.yml', 'postgres': 'laplace.yml', 'engine': 'laplace.yml',
+    'mcp': 'laplace.yml', 'uci': 'build.yml',
+}
+
+# Keep the trigger and the content key in agreement (tests/dependency-revisions.py).
+# The lock's component SHAs are separate inputs. A lock commit or an inventory
+# change cannot invalidate the runtime that produced the receipt.
+EXCLUDED = (
+    '.github/**', '**/*.md', 'tests/**', 'audit/**', 'acceptance/**', 'agents/**',
+    'laplace-ops', 'verify-admitted-data.py', 'sql/verify-admitted-data.sql',
+    '**/*.ps1', 'installation/package-windows-client.py', 'installation/artifact_store.py',
+    'installation/host-locks.py', 'installation/hart-desktop-*.json',
+    'development/installation.json', 'components.lock.tsv',
+)
+
+
+def runtime_key(root=LOCK.parent):
+    entries = subprocess.check_output(['git', '-C', str(root), 'ls-files', '--stage', '-z', '--', '.',
+                                       *(':(exclude,glob)' + pattern for pattern in EXCLUDED)])
+    if not entries:
+        raise ValueError('No deployment inputs in checkout')
+    return hashlib.sha256(entries).hexdigest()
+
+
+def installed_revisions(record):
+    # The receipt is operator data, never shell input. Read old receipts too.
+    pairs = [item.split('=', 1) for item in record.split()]
+    values = dict(pairs)
+    keys = {'operations', *COMPONENTS}
+    if (len(values) != len(pairs) or set(values) - {'inputs'} != keys or
+            any(not re.fullmatch('[0-9a-f]{40}', values[key]) for key in keys)):
+        raise ValueError('Invalid installed revision receipt')
+    return {key: values[key] for key in sorted(keys)}
+
+
+def dispatched(repo, key, revision, request):
+    # A green workflow with its deploy job skipped (e.g. Engine test-only
+    # changes) is not an instruction to install. Only a completed dispatch
+    # can have been displaced from the single pending slot.
+    path = '.github/workflows/' + DISPATCH_WORKFLOWS[key]
+    runs = request(f'/repos/{repo}/actions/runs?head_sha={revision}&per_page=100')['workflow_runs']
+    for run in runs:
+        if (run['head_sha'] == revision and run['head_branch'] == 'main' and run['path'] == path
+                and run['event'] == 'push' and run['conclusion'] == 'success'):
+            jobs = request(f'/repos/{repo}/actions/runs/{run["id"]}/jobs?per_page=100')['jobs']
+            if any(job['name'] == 'deploy' and job['conclusion'] == 'success' for job in jobs):
+                return True
+    return False
 
 
 def read_lock(path=LOCK):
+    return parse_lock(Path(path).read_text())
+
+
+def parse_lock(text):
     revisions = {}
-    for line in Path(path).read_text().splitlines():
+    for line in text.splitlines():
         if not line.strip() or line.startswith('#'):
             continue
         fields = line.split('\t')
@@ -63,10 +114,10 @@ def resolve(owner, event_name, event, request, lock):
         if not isinstance(triggering_sha, str) or not re.fullmatch(r'[0-9a-f]{40}', triggering_sha):
             raise ValueError('Dispatch must identify a full commit SHA')
     revisions = {}
-    advance_siblings = advance or event_name == 'repository_dispatch'
     for key, name in COMPONENTS.items():
         repo = f'{owner}/{name}'
-        if repo == repository or advance_siblings:
+        coalesce = event_name == 'repository_dispatch' and key in DISPATCH_WORKFLOWS
+        if repo == repository or advance or coalesce:
             main = request(f'/repos/{repo}/commits/main')['sha']
             if not re.fullmatch(r'[0-9a-f]{40}', main):
                 raise ValueError('GitHub returned an invalid main revision')
@@ -75,13 +126,18 @@ def resolve(owner, event_name, event, request, lock):
             if comparison['status'] not in ('ahead', 'identical'):
                 raise ValueError('Triggering revision is not in the component main history')
             # A dispatch delivered after a later revision of the same component was verified does not move it back.
-            behind = request(f'/repos/{repo}/compare/{lock[key]}...{triggering_sha}')['status'] == 'behind'
-            revisions[key] = lock[key] if behind else triggering_sha
-        elif advance_siblings:
-            behind = main != lock[key] and request(f'/repos/{repo}/compare/{lock[key]}...{main}')['status'] == 'behind'
-            revisions[key] = lock[key] if behind else main
+            candidate = triggering_sha
+        elif advance or (coalesce and main != lock[key] and dispatched(repo, key, main, request)):
+            candidate = main
         else:
-            revisions[key] = lock[key]
+            candidate = lock[key]
+        if candidate != lock[key]:
+            status = request(f'/repos/{repo}/compare/{lock[key]}...{candidate}')['status']
+            if status == 'behind':
+                candidate = lock[key]
+            elif status != 'ahead':
+                raise ValueError(f'{repo} revision does not descend from the verified lock')
+        revisions[key] = candidate
     return revisions
 
 
@@ -151,6 +207,23 @@ def qualify_engine(owner, revision, request, mutate, sleep=time.sleep, attempts=
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == 'preview':
+        # Replay selection against real workflow results with gh, without
+        # dispatching a build, changing the lock or downloading any artifact.
+        owner, component = sys.argv[2].split('/')
+        if not re.fullmatch(r'[A-Za-z0-9-]+', owner) or component not in COMPONENTS.values():
+            raise ValueError('Expected owner/component')
+        def query(path):
+            return json.loads(subprocess.check_output(['gh', 'api', path], text=True))
+        event = {'client_payload': {'repository': sys.argv[2], 'sha': sys.argv[3]}}
+        print(json.dumps(resolve(owner, 'repository_dispatch', event, query, published_lock(owner)), indent=2))
+        return
+    if sys.argv[1:] == ['installed']:
+        record = Path(os.environ['LAPLACE_WORK']) / 'deployed-revisions'
+        with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+            for key, sha in installed_revisions(record.read_text()).items():
+                print(f'{key}={sha}', file=output)
+        return
     if len(sys.argv) >= 2 and sys.argv[1] == 'write-lock':
         # write-lock native=SHA postgres=SHA engine=SHA mcp=SHA: the set this deployment verified
         changed = write_lock(dict(argument.split('=', 1) for argument in sys.argv[2:]))
@@ -174,13 +247,24 @@ def main():
             with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
                 output.write(f'superseded={"true" if qualified is None else "false"}\n')
         return
-    revisions = resolve(os.environ['GITHUB_REPOSITORY_OWNER'], os.environ['GITHUB_EVENT_NAME'],
-        json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()), request, read_lock())
+    owner = os.environ['GITHUB_REPOSITORY_OWNER']
+    baseline = published_lock(owner)
+    revisions = resolve(owner, os.environ['GITHUB_EVENT_NAME'],
+        json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()), request, baseline)
+    revisions['locked'] = str(revisions == baseline).lower()
     revisions['native_run'] = verified_native_run(os.environ['GITHUB_REPOSITORY_OWNER'], revisions['native'], request)
+    revisions['inputs'] = runtime_key()
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
         for key, sha in revisions.items():
             output.write(f'{key}={sha}\n')
     print(json.dumps(revisions, indent=2))
+
+
+def published_lock(owner):
+    # A run can wait behind a promotion. Its event checkout can predate the
+    # very lock that promotion just advanced.
+    return parse_lock(subprocess.check_output(['gh', 'api', '-H', 'Accept: application/vnd.github.raw',
+        f'repos/{owner}/Laplace-Operations/contents/components.lock.tsv?ref=main'], text=True))
 
 
 if __name__ == '__main__':

@@ -11,6 +11,7 @@ on:
         default: status
         options:
           - status
+          - verify-deployed
           - deploy-runtime
           - ingest-sources
           - reseed-all
@@ -65,6 +66,35 @@ jobs:
           . ./Laplace-Operations/laplace.env
           laplace status
           ./Laplace-Operations/verify.sh reads
+
+  verify-deployed:
+    needs: guard
+    if: inputs.action == 'verify-deployed'
+    runs-on: [self-hosted, laplace, Laplace-Operations, staging]
+    timeout-minutes: 120
+    env:
+      LAPLACE_SRC: ${{ github.workspace }}
+      LAPLACE_CONNINFO: ""
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { persist-credentials: false, path: Laplace-Operations }
+      - name: Select installed revisions from the staging receipt
+        id: installed
+        run: |
+          . ./Laplace-Operations/laplace.env
+          python3 Laplace-Operations/.github/scripts/resolve-dependencies.py installed
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { persist-credentials: false, path: Laplace-Operations, ref: "${{ steps.installed.outputs.operations }}" }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { persist-credentials: false, repository: "${{ github.repository_owner }}/Laplace-postgres", ref: "${{ steps.installed.outputs.postgres }}", path: Laplace-postgres, token: "${{ secrets.LAPLACE_CHECKOUT }}" }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { persist-credentials: false, repository: "${{ github.repository_owner }}/Laplace-Engine", ref: "${{ steps.installed.outputs.engine }}", path: Laplace-Engine, token: "${{ secrets.LAPLACE_CHECKOUT }}" }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { persist-credentials: false, repository: "${{ github.repository_owner }}/Laplace-MCP", ref: "${{ steps.installed.outputs.mcp }}", path: Laplace-MCP, token: "${{ secrets.LAPLACE_CHECKOUT }}" }
+      - name: Check compatibility and run deployed database suites without installing
+        run: |
+          ./Laplace-Operations/verify.sh deployment
+          ./Laplace-Operations/verify.sh tests
 
   deploy-runtime:
     needs: guard

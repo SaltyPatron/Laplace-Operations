@@ -1,5 +1,7 @@
 import importlib.util
 from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
 spec = importlib.util.spec_from_file_location('resolver', Path(__file__).resolve().parents[1] / '.github/scripts/resolve-dependencies.py')
@@ -10,9 +12,17 @@ spec.loader.exec_module(resolver)
 LOCK = dict.fromkeys(resolver.COMPONENTS, 'd' * 40)
 
 
-def github(main='a' * 40, merged='ahead', against_lock='ahead'):
+def github(main='a' * 40, merged='ahead', against_lock='ahead', promoted=()):
     """A GitHub double: main's head, the triggering revision's place in main, and its place against the lock."""
     def request(path):
+        repo = path.split('/')[3]
+        if '/actions/runs?' in path:
+            workflow = 'build.yml' if repo == 'Laplace-UCI' else 'laplace.yml'
+            return {'workflow_runs': [dict(head_sha=main, head_branch='main', event='push', id=11,
+                                          path='.github/workflows/' + workflow,
+                                          conclusion='failure' if repo == 'Laplace-Engine' else 'success')]}
+        if '/actions/runs/11/jobs?' in path:
+            return {'jobs': [dict(name='deploy', conclusion='success' if repo in promoted else 'skipped')]}
         if '/compare/' in path:
             base = path.rsplit('/compare/', 1)[1].split('...')[0]
             return {'status': against_lock if base == 'd' * 40 else merged}
@@ -39,12 +49,16 @@ class Revisions(unittest.TestCase):
             resolver.resolve('owner', 'workflow_dispatch', {'inputs': {'engine_revision': 'main'}},
                              lambda _: self.fail('invalid revision reached GitHub'), LOCK)
 
-    def test_dispatch_advances_triggering_and_newer_main_siblings(self):
+    def test_dispatch_coalesces_successful_deliveries_without_pulling_failed_or_skipped_siblings(self):
         result = resolver.resolve('owner', 'repository_dispatch', {'client_payload': {
-            'repository': 'owner/Laplace-Engine', 'sha': 'b' * 40}}, github(), LOCK)
-        expected = dict.fromkeys(resolver.COMPONENTS, 'a' * 40)
-        expected['engine'] = 'b' * 40
-        self.assertEqual(result, expected)
+            'repository': 'owner/Laplace-postgres', 'sha': 'b' * 40}},
+            github(promoted=('Laplace-Native', 'Laplace-MCP', 'Laplace-Engine')), LOCK)
+        self.assertEqual(result, dict(LOCK, postgres='b' * 40, native='a' * 40, mcp='a' * 40))
+
+    def test_dispatch_rejects_a_diverged_lock(self):
+        with self.assertRaisesRegex(ValueError, 'verified lock'):
+            resolver.resolve('owner', 'repository_dispatch', {'client_payload': {
+                'repository': 'owner/Laplace-UCI', 'sha': 'b' * 40}}, github(against_lock='diverged'), LOCK)
 
     def test_late_dispatch_never_moves_a_component_back(self):
         result = resolver.resolve('owner', 'repository_dispatch', {'client_payload': {
@@ -66,6 +80,46 @@ class Revisions(unittest.TestCase):
 
 
 class VersionLock(unittest.TestCase):
+    def test_operator_inventory_and_receipts_do_not_invalidate_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(['git', 'init', '-q', directory], check=True)
+            def change(path):
+                file = root / path
+                file.parent.mkdir(exist_ok=True, parents=True)
+                file.write_text('fixture\n')
+                subprocess.run(['git', '-C', directory, 'add', '--', path], check=True)
+                return resolver.runtime_key(root)
+            key = change('deploy.sh')
+            for path in ('laplace-ops', 'audit/operations.mjs', 'laplace.ps1', 'components.lock.tsv',
+                         'agents/skills/example/SKILL.md', '.github/workflows/operate.yml'):
+                self.assertEqual(key, change(path), path)
+            for path in ('installation/modular.py', 'package.sh', 'toolchain/determinism.tsv', 'laplace.env'):
+                updated = change(path)
+                self.assertNotEqual(key, updated, path)
+                key = updated
+
+    def test_staging_trigger_matches_input_exclusions_and_has_no_test_job(self):
+        workflows = resolver.LOCK.parent / '.github/workflows'
+        delivery = (workflows / 'laplace.yml').read_text(encoding='utf-8')
+        ignore = delivery.split('    paths-ignore:\n', 1)[1].split('  repository_dispatch:', 1)[0]
+        self.assertEqual(tuple(line.split("'")[1] for line in ignore.splitlines()), resolver.EXCLUDED)
+        self.assertNotIn('verify.sh tests', delivery)
+        self.assertIn('verify.sh deployment', delivery)
+        self.assertIn('verify.sh reads', delivery)
+        manual = (workflows / 'operate.yml').read_text(encoding='utf-8')
+        self.assertIn("if: inputs.action == 'verify-deployed'", manual)
+        self.assertIn('verify.sh tests', manual)
+
+    def test_qualification_uses_only_complete_installed_revisions(self):
+        data = dict(LOCK, operations='1' * 40)
+        record = ' '.join(f'{k}={v}' for k, v in data.items())
+        self.assertEqual(resolver.installed_revisions(record), data)
+        self.assertEqual(resolver.installed_revisions(record + ' inputs=' + 'b' * 64), data)
+        for invalid in (record + ' mcp=main', record.replace('engine=', 'missing='), record[:-1]):
+            with self.assertRaises(ValueError):
+                resolver.installed_revisions(invalid)
+
     def test_repository_lock_names_every_component(self):
         self.assertEqual(set(resolver.read_lock()), set(resolver.COMPONENTS))
 
