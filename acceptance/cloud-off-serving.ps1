@@ -11,6 +11,7 @@ param(
     [ValidatePattern('^https://')][string]$PublicMcp = 'https://mcp.hartonomous.com/mcp',
     [string]$InstallPrefix,
     [switch]$RouteOnly,
+    [switch]$InspectFallback,
     [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$ServiceUser = 'laplace-runner'
 )
 $ErrorActionPreference = 'Stop'
@@ -36,12 +37,20 @@ function CloudState {
     (Invoke-Program ssh @('-o','BatchMode=yes',$ControlHost,"$Gcloud compute instances describe $CloudHost --project=$Project --zone=$Zone --format='value(status)'" )).Trim()
 }
 $before = CloudState
-if ($before -ne 'TERMINATED') { throw "This check requires the cloud host off; observed $before. No power state was changed." }
+if (!$InspectFallback -and $before -ne 'TERMINATED') { throw "This check requires the cloud host off; observed $before. No power state was changed." }
 $api = Read-ServingRoute $ApplicationHost "sudo -n -u $($site.runtime_user)" @{
     phase='api'; production=$site.host; prefix=$InstallPrefix; base=$PublicBase; address=$fallback.hostaddr
 }
 $database = Read-ServingRoute $fallback.ssh '' @{
     phase='database'; fallback=$fallback.host; sockets=$api.client_sockets; port=$api.substrate[1]; psql=$fallback.psql
+}
+if ($InspectFallback) {
+    # A running VM does not establish that the API switched databases.
+    $after = CloudState
+    if ($after -ne $before) { throw 'Cloud power state changed during route inspection.' }
+    [ordered]@{check='fallback-route'; cloud_host=$CloudHost; cloud_state=$after
+        route=$api; database=$database} | ConvertTo-Json -Depth 8
+    return
 }
 $result = $null
 if (!$RouteOnly) {
