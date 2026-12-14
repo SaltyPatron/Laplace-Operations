@@ -50,6 +50,10 @@ if [ "$*" = '-X dbname=postgres -v ON_ERROR_STOP=1 -v db=fixture -q' ]; then
   printf 'reset extension paths\n' >> "$CALL_LOG"
   exit 0
 fi
+if [ "$*" = "-X -w dbname=fixture -v ON_ERROR_STOP=1 -1 -q -f $FIXTURE/src/Laplace/db/schema/10_substrate.sql -f $FIXTURE/src/Laplace/db/schema/20_substrate_grants.sql" ]; then
+  printf 'substrate schema and grants\n' >> "$CALL_LOG"
+  exit 0
+fi
 if [ "${ALLOW_GRANTS:-}" = 1 ]; then cat >/dev/null; printf 'modular grants\n' >> "$CALL_LOG"; exit 0; fi
 printf 'UNEXPECTED database mutation\n' >> "$CALL_LOG"
 exit 91
@@ -92,6 +96,23 @@ sed -e 's/laplace deploy --configure-server-cache/laplace deploy --prepare\nmodu
 diff -u "$work/expected-modular" "$CALL_LOG"
 grep -q 'modular activation and compatibility readback are required next' "$work/output"
 echo 'PASS modular infrastructure preserves cache bindings and defers comparison until owner activation'
+schema="$work/src/Laplace/db/schema"
+installed="$work/installed/app/migrations/db/schema"
+mkdir -p "$schema"
+printf 'SELECT 1;\n' > "$schema/10_substrate.sql"
+printf 'SELECT 2;\n' > "$schema/20_substrate_grants.sql"
+: > "$CALL_LOG"
+bash "$work/deploy.sh" as-is > "$work/output" 2>&1 || { cat "$work/output"; exit 1; }
+sed '/^laplace status$/i substrate schema and grants' "$work/expected" > "$work/expected-product"
+diff -u "$work/expected-product" "$CALL_LOG"
+mkdir -p "$installed"
+cp "$schema/10_substrate.sql" "$installed/"
+: > "$CALL_LOG"
+if bash "$work/deploy.sh" drop as-is > "$work/output" 2>&1; then echo 'accepted incomplete installed schema'; exit 1; fi
+grep -q 'Missing substrate SQL.*20_substrate_grants.sql' "$work/output"
+test ! -s "$CALL_LOG"
+cp "$schema/20_substrate_grants.sql" "$installed/"
+echo 'PASS the selected application schema and grants are atomic, with incomplete releases rejected before drop'
 # A failed nested step must preserve both its own exit and diagnostics.
 printf '%s\n' '#!/bin/sh' 'echo "fixture-private-diagnostic" >&2' 'exit 37' > "$work/build.sh"
 : > "$work/events"

@@ -13,6 +13,15 @@
 param([string]$Drop = '',[switch]$Installed)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\laplace.env.ps1"
+$subSchema = Join-Path $env:LAPLACE_SRC 'Laplace\db\schema'
+if($Installed -or (Test-Path -LiteralPath $subSchema)){
+    foreach($name in '10_substrate.sql','20_substrate_grants.sql'){
+        $path=Join-Path $subSchema $name
+        if(-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0){
+            throw "Missing substrate SQL before deployment: $path"
+        }
+    }
+}
 if($Installed){
     . "$PSScriptRoot/installation/desktop-clients.ps1"
     . "$PSScriptRoot/installation/storage.ps1"
@@ -31,7 +40,7 @@ if($Installed){
         [string[]]$options=if($Drop -eq 'drop'){@('--drop')}else{@()}
         & pwsh -NoProfile -File "$PSScriptRoot/installation/Reset-PgExtensionPaths.ps1" -Database $selected.database 2>&1 | Tee-Object -FilePath (Join-Path $run 'pg-paths.log')
         if($LASTEXITCODE){throw "PostgreSQL extension path reset exited $LASTEXITCODE. See $run/pg-paths.log"}
-        & py -3 "$PSScriptRoot/installation/deploy-client.py" --configuration $declared.operator_client.configuration --psql (Join-Path $env:LAPLACE_PG_DIR 'bin/psql.exe') @options 2>&1 | Tee-Object -FilePath (Join-Path $run 'deploy.log')
+        & py -3 "$PSScriptRoot/installation/deploy-client.py" --configuration $declared.operator_client.configuration --schema $subSchema --psql (Join-Path $env:LAPLACE_PG_DIR 'bin/psql.exe') @options 2>&1 | Tee-Object -FilePath (Join-Path $run 'deploy.log')
         if($LASTEXITCODE){throw "Installed database deployment exited $LASTEXITCODE. See $run/deploy.log"}
         $receipt.completed=$true
     }finally{
@@ -83,10 +92,8 @@ if (-not (Get-ChildItem $env:LAPLACE_GRAMMARS -ErrorAction SilentlyContinue)) {
     Step grammars { & 'C:\Program Files\Git\bin\bash.exe' (Join-Path $env:LAPLACE_SRC 'Laplace-Engine\tools\build_grammars.sh') $env:LAPLACE_GRAMMAR_SRC $env:LAPLACE_GRAMMARS }
 }
 Step deploy   { & laplace.exe deploy --configure-server-cache }
-$subSchema = Join-Path $env:LAPLACE_SRC 'Laplace\db\schema'
-if ((Test-Path -LiteralPath (Join-Path $subSchema '10_substrate.sql')) -and (Test-Path -LiteralPath (Join-Path $subSchema '20_substrate_grants.sql'))) {
-    Step substrate-schema { & $psql -X $env:LAPLACE_CONNINFO -v ON_ERROR_STOP=1 -qf (Join-Path $subSchema '10_substrate.sql') }
-    Step substrate-grants { & $psql -X $env:LAPLACE_CONNINFO -v ON_ERROR_STOP=1 -qf (Join-Path $subSchema '20_substrate_grants.sql') }
+if (Test-Path -LiteralPath $subSchema) {
+    Step substrate-schema { & $psql -X -w $env:LAPLACE_CONNINFO -v ON_ERROR_STOP=1 -1 -q -f (Join-Path $subSchema '10_substrate.sql') -f (Join-Path $subSchema '20_substrate_grants.sql') }
 }
 Step status   { & laplace.exe status }
 $deployLock.Close()

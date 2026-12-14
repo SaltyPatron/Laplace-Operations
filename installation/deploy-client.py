@@ -8,7 +8,7 @@ import client
 import database
 
 
-def deploy(configuration, psql, *, drop=False):
+def deploy(configuration, psql, *, schema, drop=False):
     executable, environment, selected = client.selected(Path(configuration))
     if selected['database_host'].lower() not in {socket.gethostname().lower(), 'localhost', '127.0.0.1', '::1'}:
         raise ValueError('Installed desktop deployment requires the local database host')
@@ -22,11 +22,16 @@ def deploy(configuration, psql, *, drop=False):
                  environment['LAPLACE_FLAGS'] + '.layout', environment['LAPLACE_HIGHWAY']):
         if not Path(path).is_file() or not Path(path).stat().st_size:
             raise ValueError('Missing installed deployment artifact: ' + path)
+    # Use exactly the checkout selected and fingerprinted by the deployment.
+    scripts = [Path(schema) / name for name in ('10_substrate.sql', '20_substrate_grants.sql')]
+    for path in scripts:
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError('Missing substrate SQL before deployment: ' + str(path))
     env = client.process_environment(environment)
     if drop:
         # The final dbname overrides the selected content database for this one
         # maintenance connection. psql quotes the target as an SQL identifier.
-        # Active clients cause DROP to fail; this operation never terminates them.
+        # Only an explicit recreation terminates connections to the selected database.
         maintenance = environment['LAPLACE_CONNINFO'] + " dbname='postgres'"
         subprocess.run([str(psql), '-X', '-w', '-d', maintenance, '-v', 'ON_ERROR_STOP=1',
                         '-v', 'laplace_database=' + database_name], env=env, check=True,
@@ -48,11 +53,10 @@ def deploy(configuration, psql, *, drop=False):
     )
     subprocess.run([str(psql), '-X', '-w', '-d', environment['LAPLACE_CONNINFO'],
                     '-v', 'ON_ERROR_STOP=1', '-qf', '-'], env=env, input=grants, text=True, check=True)
-    sub_schema = Path(__file__).resolve().parents[2] / 'Laplace' / 'db' / 'schema'
-    if (sub_schema / '10_substrate.sql').is_file() and (sub_schema / '20_substrate_grants.sql').is_file():
-        for name in ('10_substrate.sql', '20_substrate_grants.sql'):
-            subprocess.run([str(psql), '-X', '-w', '-d', environment['LAPLACE_CONNINFO'],
-                            '-v', 'ON_ERROR_STOP=1', '-qf', str(sub_schema / name)], env=env, check=True)
+    # DDL and grants must commit together, including when a grant fails.
+    subprocess.run([str(psql), '-X', '-w', '-d', environment['LAPLACE_CONNINFO'],
+                    '-v', 'ON_ERROR_STOP=1', '-1', '-q', '-f', str(scripts[0]), '-f', str(scripts[1])],
+                   env=env, check=True)
     return selected
 
 
@@ -60,6 +64,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--configuration', required=True, type=Path)
     parser.add_argument('--psql', required=True, type=Path)
+    parser.add_argument('--schema', required=True, type=Path)
     parser.add_argument('--drop', action='store_true')
     args = parser.parse_args()
-    deploy(args.configuration, args.psql, drop=args.drop)
+    deploy(args.configuration, args.psql, schema=args.schema, drop=args.drop)

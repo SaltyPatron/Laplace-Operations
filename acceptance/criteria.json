@@ -480,7 +480,7 @@
           "argv": ["pwsh", "-NoProfile", "-File", "installation/Verify-DesktopDatabases.ps1", "-Proof", "installed-deployment"],
           "timeout_seconds": 300,
           "scratch": true,
-          "evidence": "The installed client creates and recreates one disposable real database with its selected caches and extension; no build or tuning, real object removal and changed database OID, private database and scratch removed in finally."
+          "evidence": "The installed client migrates one disposable real database, preserves an existing table, rolls back schema changes after a grant error and recreates the database with a new OID and working ops schema. No build or tuning. The private database and scratch are removed in finally."
         },
         {
           "id": "desktop-installed-databases",

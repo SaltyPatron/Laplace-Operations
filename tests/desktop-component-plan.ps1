@@ -24,8 +24,10 @@ if($modular -notmatch 'install-windows-client.*-Force' -or $modular -match 'Buil
 if($modular -notmatch 'Migrate the installed modular substrate'){
     throw 'Modular delivery selected a client without updating its substrate.'
 }
-if($modular -notmatch 'deploy --configure-server-cache'){
-    throw 'The host installer did not explicitly select server-local cache paths.'
+if($modular -notmatch 'deploy-client\.py.*--schema .*[\\/]db[\\/]schema' -or
+   $modular -notmatch 'Inputs: .*Laplace:db/schema/10_substrate.sql, Laplace:db/schema/20_substrate_grants.sql' -or
+   $web -match 'Laplace:db/schema/10_substrate.sql'){
+    throw 'The modular migration must select and fingerprint both schema files independently of web delivery.'
 }
 $all=Plan all
 if($all -notmatch 'tune-pg' -or $all -notmatch 'install-windows-client' -or $all -notmatch 'Build-IisPackage'){

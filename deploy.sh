@@ -63,6 +63,20 @@ else
     [ -s "$artifact" ] || { echo "missing deployment artifact: $artifact; install verified Native caches separately (README.md)"; exit 1; }
   done
 fi
+# An Engine-only installation may have no application. Once an application schema
+# is selected, never mix its grants with another revision or skip a partial pair.
+sub_schema=
+for cand in "${LAPLACE_INSTALL_PREFIX:-/opt/laplace}/app/migrations/db/schema" "$LAPLACE_SRC/Laplace/db/schema"; do
+  [ -d "$cand" ] || continue
+  for name in 10_substrate.sql 20_substrate_grants.sql; do
+    if [ ! -f "$cand/$name" ] || [ ! -s "$cand/$name" ]; then
+      echo "Missing substrate SQL before deployment: $cand/$name" >&2
+      exit 1
+    fi
+  done
+  sub_schema=$cand
+  break
+done
 # ./deploy.sh drop: the database dropped and made again, empty, before it is deployed: by the role, which may drop
 # databases, never by root (the cluster itself is setup.sh drop's, run by a person)
 if [ "${1:-}" = drop ]; then
@@ -154,16 +168,9 @@ fi
 if [ -n "$modular_manifest" ]; then
   laplace_step modular-grants python3 -c 'import importlib.util,sys; from pathlib import Path; spec=importlib.util.spec_from_file_location("m",Path(sys.argv[1])/"installation/modular.py"); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); cfg=m.installed_configuration(m.config_load(sys.argv[2])); m.sql(cfg,m.grants(cfg))' "$here" "$modular_manifest"
 fi
-sub_schema=
-for cand in "${LAPLACE_INSTALL_PREFIX:-/opt/laplace}/app/migrations/db/schema" "$LAPLACE_SRC/Laplace/db/schema"; do
-  if [ -f "$cand/10_substrate.sql" ] && [ -f "$cand/20_substrate_grants.sql" ]; then
-    sub_schema=$cand
-    break
-  fi
-done
 if [ -n "$sub_schema" ]; then
-  laplace_step substrate-schema psql -X "$LAPLACE_CONNINFO" -v ON_ERROR_STOP=1 -qf "$sub_schema/10_substrate.sql"
-  laplace_step substrate-grants psql -X "$LAPLACE_CONNINFO" -v ON_ERROR_STOP=1 -qf "$sub_schema/20_substrate_grants.sql"
+  laplace_step substrate-schema psql -X -w "$LAPLACE_CONNINFO" -v ON_ERROR_STOP=1 -1 -q \
+    -f "$sub_schema/10_substrate.sql" -f "$sub_schema/20_substrate_grants.sql"
 fi
 if [ -n "$modular_manifest" ]; then
   echo 'Database infrastructure prepared; modular activation and compatibility readback are required next.'

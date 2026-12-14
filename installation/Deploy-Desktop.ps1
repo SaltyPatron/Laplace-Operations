@@ -90,10 +90,16 @@ if($selected.Contains('modular')){
     $steps+=@{name='Package modular Native, Engine and MCP; update installed client';script="$PSScriptRoot/install-windows-client.ps1";arguments=$arguments;inputs=$opsEnv+@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:toolchain','Laplace-Operations:installation/install-windows-client.ps1','Laplace-Operations:installation/package-windows-client.py','Laplace-Operations:installation/install-client.py','Laplace-Operations:installation/storage.ps1','Laplace-Operations:installation/desktop-clients.ps1')}
 }
 if($selected.Contains('modular')){
-    # deploy-client.py: laplace deploy --configure-server-cache, then the modular browser's read grants. A changed
-    # extension recreates the database (no upgrade path), and a recreated database holds no grant for
-    # laplace_modular_web until they are given again; Linux grants in the same step (deploy.sh modular-grants).
-    $steps+=@{name='Migrate the installed modular substrate, select server-local caches and grant its readers';command='py';arguments=@('-3',"$PSScriptRoot/deploy-client.py",'--configuration',$modular.operator_client.configuration,'--psql',(Join-Path $env:LAPLACE_PG_DIR 'bin/psql.exe'));inputs=@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:installation/deploy-client.py','Laplace-Operations:installation/client.py','Laplace-Operations:installation/database.py')}
+    # Fingerprint the same schema selected by -SourcePath, independently of the native package.
+    $schema = Join-Path $source 'db/schema'
+    $schemaInputs = @('Laplace:db/schema/10_substrate.sql','Laplace:db/schema/20_substrate_grants.sql')
+    foreach($inputFile in $schemaInputs){
+        $path=Join-Path $source ($inputFile -split ':',2)[1]
+        if(-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0){
+            throw "Missing substrate SQL before deployment: $path"
+        }
+    }
+    $steps+=@{name='Migrate the installed modular substrate, select server-local caches and grant its readers';command='py';arguments=@('-3',"$PSScriptRoot/deploy-client.py",'--configuration',$modular.operator_client.configuration,'--schema',$schema,'--psql',(Join-Path $env:LAPLACE_PG_DIR 'bin/psql.exe'));inputs=$schemaInputs+@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:installation/deploy-client.py','Laplace-Operations:installation/client.py','Laplace-Operations:installation/database.py')}
 }
 if($selected.Contains('uci')){
     $steps+=@{name='Publish the desktop UCI connector and bind its engine to the selected local substrate';script="$PSScriptRoot/desktop-uci.ps1";arguments=@('-IisInstallation',$installation,'-Publish');inputs=$opsEnv+@('Laplace:app','Laplace-UCI','Laplace-Operations:installation/desktop-uci.ps1','Laplace-Operations:installation/storage.ps1','Laplace-Operations:development')}
@@ -108,6 +114,7 @@ if ($Plan) {
         Write-Host "[$($i+1)/$($steps.Count)] $($steps[$i].name)"
         $invocation=if($steps[$i].command){'"'+$steps[$i].command+'"'}else{'pwsh -NoProfile -File "'+$steps[$i].script+'"'}
         Write-Host ('  '+$invocation+' '+($steps[$i].arguments -join ' '))
+        if ($steps[$i].inputs) { Write-Host ('  Inputs: '+($steps[$i].inputs -join ', ')) }
     }
     Write-Host 'Plan only. Installation access and live checks have not run.'
     exit 0

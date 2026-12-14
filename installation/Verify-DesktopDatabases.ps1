@@ -72,7 +72,7 @@ try{
         } elseif ($Proof -eq 'installed-deployment') {
             $declared=Get-DesktopClientDeclaration
             $selection=Invoke-InstalledClient (Join-Path $env:LOCALAPPDATA 'Laplace/bin/laplace.cmd') @('--where')|ConvertFrom-Json
-            & py -3 -X utf8 (Join-Path $PSScriptRoot '../tests/modular-client.py') --database --configuration $declared.operator_client.configuration --psql $psql
+            & py -3 -X utf8 (Join-Path $PSScriptRoot '../tests/modular-client.py') --database --configuration $declared.operator_client.configuration --psql $psql --schema (Join-Path $source 'db/schema')
         } elseif ($Proof -eq 'source-interpretation') {
             $command=Join-Path $env:LOCALAPPDATA 'Laplace/bin/laplace.cmd'
             $selection=(Invoke-InstalledClient $command @('--where'))|ConvertFrom-Json

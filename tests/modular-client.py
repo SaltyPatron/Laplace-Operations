@@ -185,6 +185,10 @@ class ClientInputs(unittest.TestCase):
                      environment['LAPLACE_FLAGS']+'.layout', environment['LAPLACE_HIGHWAY']):
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             Path(path).write_bytes(b'prepared')
+        self.schema = self.root / 'selected source/db/schema'
+        self.schema.mkdir(parents=True, exist_ok=True)
+        for name in ('10_substrate.sql', '20_substrate_grants.sql'):
+            (self.schema / name).write_text('SELECT 1;')
         psql = self.root / 'psql.exe'
         psql.touch()
         return executable, environment, psql
@@ -193,7 +197,7 @@ class ClientInputs(unittest.TestCase):
         executable, environment, psql = self.deployment()
         with patch.object(deploy_client.subprocess, 'run', side_effect=deploy_client.subprocess.CalledProcessError(1, 'drop')) as run:
             with self.assertRaises(deploy_client.subprocess.CalledProcessError):
-                deploy_client.deploy(self.configuration, psql, drop=True)
+                deploy_client.deploy(self.configuration, psql, schema=self.schema, drop=True)
         self.assertEqual(run.call_count, 1)
         self.assertTrue(run.call_args.args[0][4].endswith(" dbname='postgres'"))
         self.assertIn('laplace_database=selected', run.call_args.args[0])
@@ -204,10 +208,12 @@ class ClientInputs(unittest.TestCase):
     def test_installed_migration_does_not_drop_or_build(self):
         executable, environment, psql = self.deployment()
         with patch.object(deploy_client.subprocess, 'run') as run:
-            deploy_client.deploy(self.configuration, psql)
-        # The installed deployment, then the web reader's grants through the declared client: no drop, no build.
-        self.assertEqual(run.call_count, 2)
-        migration, grants = run.call_args_list
+            deploy_client.deploy(self.configuration, psql, schema=self.schema)
+        migration, grants, schema = run.call_args_list
+        self.assertEqual(schema.args[0], [str(psql), '-X', '-w', '-d', environment['LAPLACE_CONNINFO'],
+                         '-v', 'ON_ERROR_STOP=1', '-1', '-q', '-f', str(self.schema / '10_substrate.sql'),
+                         '-f', str(self.schema / '20_substrate_grants.sql')])
+        self.assertTrue(schema.kwargs['check'])
         self.assertEqual(migration.args[0], [str(executable), 'deploy', '--configure-server-cache'])
         self.assertEqual(migration.kwargs['env']['LAPLACE_CONNINFO'], environment['LAPLACE_CONNINFO'])
         self.assertEqual(grants.args[0][:4], [str(psql), '-X', '-w', '-d'])
@@ -216,6 +222,21 @@ class ClientInputs(unittest.TestCase):
         self.assertIn('laplace_modular_web', grants.kwargs['input'])
         self.assertNotIn('DROP', grants.kwargs['input'])
 
+    def test_incomplete_schema_refused_before_migration_or_recreation(self):
+        _, _, psql = self.deployment()
+        for name in ('10_substrate.sql', '20_substrate_grants.sql'):
+            path = self.schema / name
+            path.unlink()
+            for exists in (False, True):
+                if exists:
+                    path.touch()
+                for drop in (False, True):
+                    with patch.object(deploy_client.subprocess, 'run') as run:
+                        with self.assertRaisesRegex(ValueError, 'Missing substrate SQL'):
+                            deploy_client.deploy(self.configuration, psql, schema=self.schema, drop=drop)
+                        run.assert_not_called()
+            path.write_text('SELECT 1;')
+
     def test_recreate_refuses_missing_artifacts_before_database_calls(self):
         executable, environment, psql = self.deployment()
         for path in (environment['LAPLACE_TIER0'], environment['LAPLACE_FLAGS'],
@@ -223,7 +244,7 @@ class ClientInputs(unittest.TestCase):
             Path(path).unlink()
             with patch.object(deploy_client.subprocess, 'run') as run:
                 with self.assertRaisesRegex(ValueError, 'Missing installed deployment artifact'):
-                    deploy_client.deploy(self.configuration, psql, drop=True)
+                    deploy_client.deploy(self.configuration, psql, schema=self.schema, drop=True)
                 run.assert_not_called()
             Path(path).write_bytes(b'prepared')
 
@@ -472,7 +493,7 @@ class PackageReuse(unittest.TestCase):
         self.assertTrue(os.path.samefile(cache, other))
 
 
-def installed_database_proof(configuration, psql, work):
+def installed_database_proof(configuration, psql, work, schema):
     """Exercise the installed owner against one disposable real database."""
     import subprocess
     original = json.loads(Path(configuration).read_text())
@@ -492,16 +513,35 @@ def installed_database_proof(configuration, psql, work):
             return subprocess.check_output([str(psql), '-X', '-w', '-d', environment['LAPLACE_CONNINFO'],
                                             '-Atq', '-v', 'ON_ERROR_STOP=1', '-c', sql], env=env, text=True).strip()
         try:
-            deploy_client.deploy(candidate, psql)
+            deploy_client.deploy(candidate, psql, schema=schema)
             query('CREATE TABLE public.deployment_probe (value integer)')
+            deploy_client.deploy(candidate, psql, schema=schema)
+            if query("SELECT to_regclass('public.deployment_probe') IS NOT NULL") != 't':
+                raise AssertionError('Migration lost an existing table')
+            # Force an error in the second file and require rollback of the first file.
+            broken = root / 'rollback'
+            broken.mkdir()
+            (broken / '10_substrate.sql').write_text('CREATE TABLE public.partial_migration (value integer);')
+            (broken / '20_substrate_grants.sql').write_text("DO $$ BEGIN RAISE EXCEPTION 'expected proof failure'; END $$;")
+            try:
+                deploy_client.deploy(candidate, psql, schema=broken)
+            except subprocess.CalledProcessError as error:
+                if error.returncode != 3 or error.cmd[-1] != str(broken / '20_substrate_grants.sql'):
+                    raise
+            else:
+                raise AssertionError('Deployment accepted a failed grant file')
+            if query("SELECT to_regclass('public.partial_migration') IS NULL") != 't':
+                raise AssertionError('Failed grants left the first migration applied')
             before = query('SELECT oid FROM pg_database WHERE datname=current_database()')
-            deploy_client.deploy(candidate, psql, drop=True)
+            deploy_client.deploy(candidate, psql, schema=schema, drop=True)
+            if query("SELECT to_regprocedure('ops.ingest_runs(integer)') IS NOT NULL") != 't':
+                raise AssertionError('Recreation did not restore the substrate operations schema')
             after = query('SELECT oid FROM pg_database WHERE datname=current_database()')
             if before == after or query("SELECT to_regclass('public.deployment_probe') IS NULL") != 't':
                 raise AssertionError('The installed reset did not recreate the private database')
             if query("SELECT extversion FROM pg_extension WHERE extname='laplace'") != query("SELECT default_version FROM pg_available_extensions WHERE name='laplace'"):
                 raise AssertionError('Recreation did not install the declared extension version')
-            print(json.dumps({'database': database, 'recreated': True, 'installed_artifacts': True, 'builds': 0}))
+            print(json.dumps({'database': database, 'recreated': True, 'preserved': True, 'rolled_back': True, 'installed_artifacts': True, 'builds': 0}))
         finally:
             subprocess.run([str(psql), '-X', '-w', '-d', maintenance, '-v', 'ON_ERROR_STOP=1',
                             '-v', 'laplace_database=' + database], env=env, check=True, text=True,
@@ -515,7 +555,8 @@ if __name__ == '__main__':
         parser.add_argument('--database', action='store_true')
         parser.add_argument('--configuration', required=True, type=Path)
         parser.add_argument('--psql', required=True, type=Path)
+        parser.add_argument('--schema', required=True, type=Path)
         args = parser.parse_args()
-        installed_database_proof(args.configuration, args.psql, os.environ['LAPLACE_ACCEPTANCE_WORK'])
+        installed_database_proof(args.configuration, args.psql, os.environ['LAPLACE_ACCEPTANCE_WORK'], args.schema)
     else:
         unittest.main()
