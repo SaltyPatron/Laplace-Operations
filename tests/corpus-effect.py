@@ -183,12 +183,29 @@ class CorpusEffect(unittest.TestCase):
         right[1] = dict(two, scope=[a], cases=[dict(case, occurrences=[dict(index=0, exact_df=7)])])
         trial, = corpus_delta.compare_installed(left, right)["trials"]
         self.assertEqual(trial["matching_text"], 1)
+        self.assertEqual(trial["matching_decision_ids"], 0)  # Neither receipt supplied one.
+        self.assertEqual(trial["db_probes"], [None, None])
         self.assertEqual(trial["matching_recorded_stages"], 0)
         self.assertEqual(trial["cases"][0]["first_difference"], "frequency")
         with self.assertRaisesRegex(ValueError, "firmware"):
             corpus_delta.compare_installed(left, [dict(inputs, firmware="changed"), right[1]])
         with self.assertRaisesRegex(ValueError, "lineage"):
             corpus_delta.common_scope(left, [dict(inputs, sources={a: dict(sources[a], lineage=c)}), right[1]])
+
+    def test_shared_answer_does_not_prove_shared_decision_or_support(self):
+        before = dict(text="same", decision_id="a", support={"q": ["w"]}, disposition="complete",
+                      trace=[{"claim_id": "q"}], obligations=[], work={"db_probes": 3})
+        after = dict(before, decision_id="b", support={"q": ["v"]}, work={"db_probes": 0})
+        summary = corpus_delta.trial_summary([before, before], [before, after])
+        self.assertEqual(summary["matching_text"], 2)
+        self.assertEqual(summary["matching_decision_ids"], 1)
+        self.assertEqual(summary["matching_dispositions"], 2)
+        self.assertEqual(summary["matching_support"], 1)
+        self.assertEqual(summary["matching_traces"], 2)
+        self.assertEqual(summary["matching_obligations"], 2)
+        self.assertEqual(summary["db_probes"], [6, 3])
+        with self.assertRaises(ValueError):
+            corpus_delta.trial_summary([before], [])
 
     def test_lexical_projection_requires_the_same_concept_and_prompt_order(self):
         def row(*parts):

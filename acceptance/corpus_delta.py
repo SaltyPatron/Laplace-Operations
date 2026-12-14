@@ -193,6 +193,23 @@ def common_scope(left, right):
     return scope
 
 
+def trial_summary(left, right):
+    """Report agreement on each observable independently of matching rendered text."""
+    pairs = list(zip(left, right, strict=True))
+
+    def matches(key):
+        return sum(a.get(key) is not None and a[key] == b.get(key) for a, b in pairs)
+
+    def probes(cases):
+        counts = [c["work"].get("db_probes") for c in cases]
+        return sum(counts) if None not in counts else None
+
+    return dict(matching_text=matches("text"), matching_decision_ids=matches("decision_id"),
+                matching_dispositions=matches("disposition"), matching_support=matches("support"),
+                matching_traces=matches("trace"), matching_obligations=matches("obligations"),
+                db_probes=[probes(left), probes(right)])
+
+
 def compare_installed(left, right):
     """Compare actual decisions. Physical paths and global frequencies can differ even with shared testimony."""
     common = common_scope(left, right)["witnesses"]
@@ -219,7 +236,7 @@ def compare_installed(left, right):
             raise ValueError("Effective turn policies differ")
         changes = delta(a["case_numbers"], x["cases"], y["cases"], x["scope"], y["scope"], common)
         trials.append(dict(kind=x["event"], omit=x["omit"], cases=changes,
-                           matching_text=sum(not c["output_changed"] for c in changes),
+                           **trial_summary(x["cases"], y["cases"]),
                            matching_recorded_stages=sum(c["first_difference"] is None for c in changes)))
     return dict(hosts=[a["host"], b["host"]], revision=a["revisions"]["Laplace-Engine"],
                 scope=common, trials=trials)
