@@ -25,6 +25,7 @@ DISPATCH_WORKFLOWS = {
 EXCLUDED = (
     '.github/**', '**/*.md', 'tests/**', 'audit/**', 'acceptance/**', 'agents/**',
     'laplace-ops', 'storage/**', 'storage.sh', 'installation/storage.py', 'installation/database-storage.py',
+    'secrets/enroll-delivery.py', 'secrets/workload-identity.py',
     'verify-admitted-data.py', 'sql/verify-admitted-data.sql',
     '**/*.ps1', 'installation/package-windows-client.py', 'installation/artifact_store.py',
     'installation/host-locks.py', 'installation/hart-desktop-*.json',

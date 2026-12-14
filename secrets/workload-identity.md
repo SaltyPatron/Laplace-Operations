@@ -1,8 +1,23 @@
 # Deployment verification identities
 
-Use a distinct OpenBao AppRole for each verification workload and a unique environment name for each installation. The issuer authenticates the AppRole entity. The API reads the workspace grant from its protected policy on each request, including MCP session reuse. Store the policy outside the release directory and restrict writes to the installation administrator.
+Use a distinct OpenBao identity for each verification workload and a unique environment name for each installation. The API reads the workspace grant from its protected policy on each request, including MCP session reuse. Store the policy outside the release directory and restrict writes to the installation administrator.
 
-## Enrollment
+## GitHub delivery and installed verification
+
+From an authenticated OpenBao administrator session with installation SSH access, set `BAO_ADDR` to the installation HTTPS origin and `EXPIRY` to the approved UTC end of the grant. Confirm that the deployment-verification workspace is present on each target. Run these commands at enrollment and when renewing the grant.
+
+```sh
+python3 secrets/enroll-delivery.py staging --expires "$EXPIRY"
+python3 secrets/enroll-delivery.py production --expires "$EXPIRY"
+```
+
+The installer binds each environment to its own OpenBao entity and GitHub OIDC audience. It checks the repository and owner IDs, main ref, workflow, environment, event and self-hosted runner claim. It installs only public grant data in `/repos/installation/laplace/workloads.json` on staging and `/etc/laplace/workloads.json` on production, then reads it back. The runner and API need read access. Repeating enrollment preserves the principal ID.
+
+Delivery and the operator's installed verification job use their own GitHub identity to obtain a two-minute OpenBao login, request a signed ten-minute assertion and revoke the login. Only the assertion is passed to the installed client verifier. The grant permits `runtime.read` in deployment-verification. Jobs reject a supplied API key or verification token in this mode. The API checks the signed assertion against its local policy. A successful preflight checks credential issuance. The installed readback checks API acceptance.
+
+To disable a grant use `python3 secrets/enroll-delivery.py "$SITE" --revoke "$PRINCIPAL_ID"`. Re-enrollment of a disabled principal requires explicit reactivation.
+
+## AppRole enrollment outside GitHub delivery
 
 1. Choose an existing verification workspace. Check the selected deployment and its workspace registry before granting access. Enrollment does not create or check a billing account.
 2. Enroll the AppRole using the site's existing credential mechanism and log in once so the identity alias exists. On Windows the client uses the enrolled development identity and DPAPI. On Linux use the verifier account's private AppRole file at `/etc/laplace/verification-approle.json` or set `LAPLACE_VERIFICATION_APPROLE` to its absolute path. Restrict it to the verifier account with mode 0600. The application server needs only the public policy.

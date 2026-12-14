@@ -1,4 +1,4 @@
-"""Reconcile a verifier grant for an existing OpenBao AppRole and an installed API.
+"""Reconcile an installed API verifier grant for an OpenBao identity.
 
 The policy path is the protected server configuration, outside the published tree.
 The caller authenticates to bao as an authorized identity administrator. No AppRole
@@ -47,6 +47,60 @@ def save(path, policy):
         Path(name).unlink(missing_ok=True)
 
 
+def delivery_entity(environment, audience):
+    """A separate entity per environment. No runner secret or shared human login."""
+    if environment not in ("staging", "production"):
+        raise ValueError("Unknown delivery environment")
+    mount = "laplace-delivery"
+    issuer = "https://token.actions.githubusercontent.com"
+    mounts = bao("read", "sys/auth")
+    if mount + "/" not in mounts:
+        bao("write", "sys/auth/" + mount, dict(type="jwt", description="Laplace release verification"))
+        mounts = bao("read", "sys/auth")
+    method = mounts[mount + "/"]
+    if method["type"] != "jwt":
+        raise ValueError("Incompatible delivery identity mount")
+    config = f"auth/{mount}/config"
+    expected = dict(oidc_discovery_url=issuer, bound_issuer=issuer, jwt_supported_algs=["RS256"])
+    current = bao("read", config, optional=True)
+    if not current:
+        bao("write", config, expected)
+        current = bao("read", config)
+    if any(current.get(k) != v for k, v in expected.items()) or current.get("default_role"):
+        raise ValueError("Delivery issuer configuration conflict")
+    repo = "SaltyPatron/Laplace"
+    claims = dict(repository=repo, repository_id="1246058537", repository_owner_id="259472962",
+                  environment=environment, runner_environment="self-hosted", ref="refs/heads/main",
+                  event_name=["push", "workflow_dispatch"],
+                  workflow_ref=[f"{repo}/.github/workflows/{name}.yml@refs/heads/main"
+                                for name in ("laplace", "product-operator")])
+    path = f"auth/{mount}/role/{environment}"
+    expected = dict(role_type="jwt", user_claim="environment", bound_claims=claims,
+                    bound_claims_type="string", bound_audiences=[audience],
+                    token_ttl=120, token_explicit_max_ttl=120)
+    current = bao("read", path, optional=True)
+    if not current:
+        bao("write", path, expected)
+        current = bao("read", path)
+    if any(current.get(k) != v for k, v in expected.items()) or current.get("token_policies"):
+        raise ValueError("Delivery job binding conflict")
+    name = "laplace-delivery-" + environment
+    entity = bao("read", "identity/entity/name/" + name, optional=True)
+    if not entity:
+        bao("write", "identity/entity", dict(name=name))
+        entity = bao("read", "identity/entity/name/" + name)
+    if entity.get("policies") or entity.get("disabled"):
+        raise ValueError("Delivery identity is disabled or has additional direct policies")
+    alias = dict(alias_name=environment, alias_mount_accessor=method["accessor"])
+    if not entity.get("aliases"):
+        bao("write", "identity/entity-alias", dict(name=environment, canonical_id=entity["id"],
+                                                   mount_accessor=method["accessor"]))
+    verified = bao("write", "identity/lookup/entity", alias)
+    if not verified or verified["id"] != entity["id"] or len(verified["aliases"]) != 1:
+        raise ValueError("Unexpected delivery entity mapping")
+    return verified
+
+
 def reconcile(args):
     path = args.policy
     if not path.is_absolute() or not path.parent.is_dir() or path.is_symlink():
@@ -61,10 +115,10 @@ def reconcile(args):
         grant["enabled"] = False
         save(path, existing)
         return
-    if not all((args.environment, args.approle, args.expires, args.owner, args.scope, args.workspace)):
-        raise ValueError("Enrollment requires environment, AppRole, owner, workspace, scopes and expiry.")
+    if not all((args.environment, args.approle or args.github_delivery, args.expires, args.owner, args.scope, args.workspace)):
+        raise ValueError("Enrollment requires environment, identity, owner, workspace, scopes and expiry.")
     if not all(re.fullmatch(r"[A-Za-z0-9._-]{1,80}", s) for s in
-               (args.environment, args.approle, args.workspace)):
+               (args.environment, args.approle or "github", args.workspace)):
         raise ValueError("Invalid installation identifier.")
     if args.expires.tzinfo is None or args.expires <= dt.datetime.now(dt.timezone.utc):
         raise ValueError("Use a future offset-aware expiry.")
@@ -81,9 +135,14 @@ def reconcile(args):
     if existing and any(existing.get(k) != v for k, v in config.items()):
         raise ValueError("Policy belongs to another issuer or installation.")
     grants = existing["grants"] if existing else []
-    role_id = bao("read", "auth/approle/role/" + args.approle + "/role-id")["role_id"]
-    accessor = bao("read", "sys/auth")["approle/"]["accessor"]
-    entity = bao("write", "identity/lookup/entity", dict(alias_name=role_id, alias_mount_accessor=accessor))
+    if args.github_delivery:
+        if set(args.scope) != {"runtime.read"} or args.workspace != "deployment-verification":
+            raise ValueError("Delivery is restricted to runtime.read in deployment-verification")
+        entity = delivery_entity(args.environment, audience)
+    else:
+        role_id = bao("read", "auth/approle/role/" + args.approle + "/role-id")["role_id"]
+        accessor = bao("read", "sys/auth")["approle/"]["accessor"]
+        entity = bao("write", "identity/lookup/entity", dict(alias_name=role_id, alias_mount_accessor=accessor))
     if not entity:
         raise ValueError("The AppRole has not logged in yet.")
     subject = str(uuid.UUID(entity["id"]))
@@ -140,7 +199,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", type=Path, required=True)
     parser.add_argument("--environment")
-    parser.add_argument("--approle")
+    identity = parser.add_mutually_exclusive_group()
+    identity.add_argument("--approle")
+    identity.add_argument("--github-delivery", action="store_true")
     parser.add_argument("--workspace")
     parser.add_argument("--owner")
     parser.add_argument("--expires", type=dt.datetime.fromisoformat)
