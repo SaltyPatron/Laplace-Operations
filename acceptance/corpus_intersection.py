@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+import zipfile
 from ud_tree_integrity import words, text_ids
 from workspace_integrity import Snapshot, array
 
@@ -76,13 +77,15 @@ def rank_dependencies(db, witness, query, alternate, pattern, axes):
                 nearest_other=nonexact,elapsed_ms=round(seconds*1000,2))
 
 
-def publish(args, root, ud, lead, partner, text, other, translation, axes, control):
+def publish(args, root, ud, subtitle_files, text, other, translation, axes, control):
     """Keep the ordinary recipes and their distinct source names in a fresh fixture database."""
     conn = os.environ["LAPLACE_CONNINFO"]
-    if not re.search(r"(?:^| )host=HART-DESKTOP(?: |$)",conn,re.I) or "dbname=laplace " not in conn:
+    if not re.search(r"(?:^| )host=HART-DESKTOP(?: |$)",conn,re.I) or not re.search(r"(?:^| )dbname=laplace(?: |$)", conn):
         raise ValueError("isolated fixture requires the desktop connection")
     name = "lp_intersection_" + uuid.uuid4().hex
-    target = conn.replace("dbname=laplace ", "dbname="+name+" ")
+    target = re.sub(r"(?<!\S)dbname=laplace(?= |$)", "dbname="+name, conn)
+    if target == conn or len(re.findall(r"(?<!\S)dbname=", conn)) != 1:
+        raise ValueError("expected a single isolated fixture target")
     admin = [os.environ["PSQL"],"-Xqw","-v","ON_ERROR_STOP=1","-d",conn,"-c"]
     env = dict(os.environ,LAPLACE_WORK=str(root/"work"),LAPLACE_DATA=str(root),
                LAPLACE_INGEST_ONE="1",LAPLACE_CONNINFO=target)
@@ -96,7 +99,7 @@ def publish(args, root, ud, lead, partner, text, other, translation, axes, contr
             env[variable]=path
     book = root/"UD-Treebanks"/"ud-treebanks-fixture"
     pair = root/"OpenSubtitles"
-    for directory,files in [(book,[ud]),(pair,[lead,partner])]:
+    for directory,files in [(book,[ud]),(pair,subtitle_files)]:
         directory.mkdir(parents=True)
         for file in files:
             (directory/file.name).write_bytes(file.read_bytes())
@@ -148,6 +151,17 @@ def publish(args, root, ud, lead, partner, text, other, translation, axes, contr
             if len(expected)!=5 or len(actual)!=len(expected) or any(
                     expected.get(key)!=source or not context or n!=1 for key,source,context,n in actual):
                 raise ValueError(f"testimony differs: {actual} expected {expected}")
+            # Discover the same stored translation from either end. Require
+            # one oriented claim, witnessed once, even with duplicate inputs.
+            aligned = compose([ids[translation],ids["translation"],ids[text]])
+            for anchor in (ids[translation], ids[text]):
+                edges = db.rows(f"""SELECT DISTINCT jsonb_build_array(entity,
+                        (laplace_parts(path))[1], (laplace_parts(path))[3])
+                    FROM laplace_physicalities(ARRAY(SELECT entity FROM
+                        laplace_containers({array([anchor])},'{{}}'::smallint[])))
+                    WHERE (laplace_parts(path))[2]=laplace_id('translation')""")
+                if edges != [[aligned, ids[translation], ids[text]]]:
+                    raise ValueError("translation containment lost the oriented edge")
             # Start with only the shared grammatical pattern and discover its
             # sentences using the actual indexed reverse containment path.
             recovered=db.rows(f"""SELECT to_json((laplace_parts(path))[1]) FROM
@@ -173,7 +187,9 @@ def publish(args, root, ud, lead, partner, text, other, translation, axes, contr
             ranking=rank_dependencies(db,grammar,ids[text],ids[other],arcs,axes)
             if ranking["tokens"]!=population+2:
                 raise ValueError("record count disagrees with the measured dependency testimony")
-            return dict(ranking=ranking,additional_records=population,frechet=distances,control=ids[control[0]],control_arc=changed,sentence=ids[text],alternate=ids[other],upos=tags,deprel=arcs,
+            return dict(translation_claim=aligned, translation_endpoints=2, ranking=ranking,
+                        additional_records=population,frechet=distances,control=ids[control[0]],control_arc=changed,
+                        sentence=ids[text],alternate=ids[other],upos=tags,deprel=arcs,
                         testimonies=actual,negative=negative,reverse_matches=sorted(recovered))
     finally:
         os.environ["LAPLACE_CONNINFO"]=conn
@@ -182,7 +198,10 @@ def publish(args, root, ud, lead, partner, text, other, translation, axes, contr
 
 
 def sentences(treebank):
-    for file in sorted(treebank.glob("*.conllu")):
+    files = [treebank] if treebank.is_file() else sorted(treebank.glob("*.conllu"))
+    if not files:
+        raise ValueError("treebank needs a CoNLL-U file or directory containing .conllu files")
+    for file in files:
         data = file.read_text(encoding="utf-8-sig")
         for record in re.split(r"\n\n+", data.strip()):
             text = next((s[9:] for s in record.splitlines() if s.startswith("# text = ")), "")
@@ -223,19 +242,37 @@ def examples(args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    for name in ("engine","treebank","lead","partner","deep"):
+    client = ap.add_mutually_exclusive_group(required=True)
+    client.add_argument("--engine", type=Path)
+    client.add_argument("--desktop", action="store_true", help="Use the verified installed Windows operator and SSPI")
+    for name in ("treebank","lead","partner","deep"):
         ap.add_argument("--"+name, type=Path, required=True)
     ap.add_argument("--population",type=Path,help="CoNLL-U population for the fixture's ranked retrieval")
     ap.add_argument("--fixture",action="store_true",help="also publish and check in an isolated desktop database")
+    ap.add_argument("--packaging", choices=("loose", "zip", "both"), default="loose",
+                    help="Package the same real aligned example for the installed ingestion path")
     args = ap.parse_args()
     if args.population and not args.fixture:
         ap.error("--population requires --fixture")
+    if args.desktop:
+        from installed_parity import desktop
+        from role_evidence import turn_context
+        config = desktop()
+        engine, _, env, conn, _ = turn_context(config)
+        # turn_context normally enforces read-only queries. The fixture
+        # deploys only to a generated database under the desktop guard.
+        env.pop("PGOPTIONS", None)
+        for key in set(os.environ) - env.keys():
+            if key.startswith(("PG", "LAPLACE_")):
+                del os.environ[key]
+        os.environ.update(env, LAPLACE_CONNINFO=conn, PSQL=str(config["psql"]))
+        args.engine = engine
     text, other, (line, translation), first, second, axes, control = examples(args)
     with tempfile.TemporaryDirectory(prefix="laplace-intersection-") as directory:
         root = Path(directory)
         def read(source, files, mode="--claims-tsv"):
             result = subprocess.run([str(args.engine),"ingest",mode,"-s",source,*map(str,files)],
-                env=dict(os.environ,LAPLACE_WORK=str(root/"work"),LAPLACE_INGEST_ONE="1"),
+                env=dict(os.environ,LAPLACE_WORK=str(root/"work"),LAPLACE_DATA=str(root),LAPLACE_INGEST_ONE="1"),
                 capture_output=True,timeout=150)
             if result.returncode:
                 raise RuntimeError(f"{source} failed ({result.returncode}): "+result.stderr.decode("utf-8","replace")[-400:])
@@ -265,7 +302,17 @@ def main():
         lead, partner = root/args.lead.name, root/args.partner.name
         lead.write_text(text+"\n", encoding="utf-8", newline="\n")
         partner.write_text(translation+"\n", encoding="utf-8", newline="\n")
-        subtitles = claims("opensubtitles",[lead,partner])
+        subtitle_files = [lead, partner]
+        subtitles = claims("opensubtitles", subtitle_files)
+        if args.packaging != "loose":
+            archive = root / (lead.name.split(".")[1] + ".txt.zip")
+            with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as package:
+                for side in (partner, lead):
+                    package.write(side, side.name)
+            subtitle_files = [archive] + (subtitle_files if args.packaging == "both" else [])
+            packed = claims("opensubtitles", subtitle_files)
+            if collections.Counter(packed) != collections.Counter(subtitles):
+                raise ValueError("packaging changed translation or language testimony")
         if (translation,"translation",text) not in subtitles or (translation,"translation",other) in subtitles:
             raise ValueError("aligned translation was lost or transferred to a different example")
         if any(len(c)>1 and c[1] not in ("translation","language") for c in subtitles):
@@ -280,12 +327,12 @@ def main():
         if args.fixture:
             with ud.open("a",encoding="utf-8",newline="\n") as augmented:
                 augmented.write(control[1]+"\n\n")
-        publication=publish(args,root,ud,lead,partner,text,other,translation,axes,control) if args.fixture else None
+        publication=publish(args,root,ud,subtitle_files,text,other,translation,axes,control) if args.fixture else None
         print(json.dumps(dict(publication=publication,engine=hashlib.sha256(args.engine.read_bytes()).hexdigest(),
               subtitle_line=line, shared_sentence_sha256=hashlib.sha256(text.encode()).hexdigest(),
               other_sentence_sha256=hashlib.sha256(other.encode()).hexdigest(),
               tokens=len(axes), lexical_claims_checked=True, matching_layers=["upos","deprel"],
-              translation_pair_only=True, subtitle_claims=len(subtitles),
+              packaging=args.packaging, translation_pair_only=True, subtitle_claims=len(subtitles),
               deep_words=len(words(deep)),deep_max_tier=max(heights),deep_compositions=len(heights))))
 
 
