@@ -26,11 +26,11 @@ framebase	alignment	-	FrameBase 2.0 schema distinguished from instances
 atomic-10x	model	-	Distilled assertions retain model provenance
 tatoeba	examples	-	One export date across sentence identifiers, links and annotations
 opensubtitles	examples	-	OPUS sentence pairs with source-language and alignment provenance
-project-gutenberg	text	-	Selected books by Gutenberg identity
-webster-1913	lexicon	-	Webster 1913 from Project Gutenberg
-roget-thesaurus	lexicon	-	Roget from Project Gutenberg
-britannica-1911	text	-	Encyclopaedia Britannica 1911 volumes by Gutenberg identity
-sloane-electrical	lexicon	-	Sloane from Project Gutenberg
+project-gutenberg	text	books-v1	Selected plain-text editions by Gutenberg ID, excluding the four specialized recipe sets
+webster-1913	lexicon	books-v1	Webster 1913 from Project Gutenberg
+roget-thesaurus	lexicon	books-v1	Roget from Project Gutenberg
+britannica-1911	text	books-v1	Encyclopaedia Britannica 1911 volumes by Gutenberg identity
+sloane-electrical	lexicon	books-v1	Sloane, Project Gutenberg 26535
 tokenizers	model	-	Tokenizers linked to their model revisions
 brown	examples	roles-v1	Brown tagged text
 geonames	knowledge	-	GeoNames places, aliases and hierarchy

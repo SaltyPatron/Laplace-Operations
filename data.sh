@@ -45,6 +45,9 @@ verify_input(){
 }
 fetch_row(){ local set=$1 kind=$2 origin=$3 into=$4 dest
   case $kind in
+    gutenberg)
+            python3 "$here/acceptance/gutenberg.py" "$LAPLACE_DATA/$set/$into" --fetch "$origin" || return 1
+            landed "$set" "$into" ;;
     file)   dest=$(land "$set" "$into" "${origin##*/}"); get "$origin" "$dest" "$([ -f "$dest" ] && echo "$dest")" || return 1
             verify_input "$set" "${dest#"$LAPLACE_DATA/$set/"}" "$dest" || return 1
             landed "$set" "$(top "${dest#"$LAPLACE_DATA/$set/"}")"

@@ -148,7 +148,7 @@ if __name__ == "__main__":
         sys.path.insert(0,str(OPS/"installation"))
         from linux_job import package, execute
         name = "acceptance/ud_audit.py"
-        files = list(package("Laplace-Operations", OPS, [name, "acceptance/cloud_corpus.py", "acceptance/publisher_fetch.py"]))
+        files = list(package("Laplace-Operations", OPS, [name, "acceptance/cloud_corpus.py", "acceptance/publisher_fetch.py", "acceptance/gutenberg.py"]))
         params = ["ionice","-c","3","nice","-n","19","python3","-B",name,"--worker"]
         if args.snapshot:
             files.append(("Laplace-Operations/snapshot.json",args.snapshot.read_bytes()))

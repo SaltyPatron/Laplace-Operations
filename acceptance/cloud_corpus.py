@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 
 from publisher_fetch import inventory
+import gutenberg
 
 OPS = Path(__file__).resolve().parents[1]
 
@@ -163,7 +164,8 @@ def resolve_sources(names, recipes, catalog, candidates):
     for line in catalog.read_text(encoding="utf-8-sig").splitlines():
         if line and not line.startswith("#"):
             name, kind, origin, _ = line.split("\t")
-            if kind not in ("held", "extract") and origin.startswith("https://"):
+            if kind not in ("held", "extract") and (origin.startswith("https://") or
+                    (kind == "gutenberg" and origin == gutenberg.MIRROR)):
                 allowed.add(name.replace("{edition}", "*"))
     selected = {}
     for name in names:
@@ -200,6 +202,12 @@ def published_releases(rows, recipes):
         candidates = sorted(set(release["sources"].values()))
         if release["sources"] != resolve_sources(members, recipes, OPS / "data.tsv", candidates):
             raise ValueError(f"Release membership mismatch for {key}")
+        for dataset, kind, _, target in release["declarations"]:
+            if kind == "gutenberg":
+                expected = {str(n): f"{dataset}/{target}/{filename}"
+                            for n, filename in gutenberg.read_catalog().items()}
+                if release.get("ebooks") != expected or not set(expected.values()) <= set(release["files"]):
+                    raise ValueError("Gutenberg selection differs from the pinned release")
         releases.append(release)
     return releases
 
@@ -267,10 +275,11 @@ def main():
         return worker(args, installation)
     sys.path.insert(0, str(OPS / "installation"))
     from linux_job import execute, package
-    files = ["acceptance/cloud_corpus.py", "acceptance/publisher_fetch.py", "installation/hart-cloud.json",
+    script = "acceptance/cloud_corpus.py"
+    files = [script, "acceptance/gutenberg.py", "gutenberg.tsv", "acceptance/publisher_fetch.py", "installation/hart-cloud.json",
              "data.tsv", "operation-lock.sh", "operation-events.sh", "machine-env.py", "laplace.env", "ingest.sh"]
     sources = list(package("Laplace-Operations", OPS, files))
-    argv = ["python3", "-B", files[0], args.operation, "--worker"]
+    argv = ["python3", "-B", script, args.operation, "--worker"]
     if args.published:
         from corpus_plan import published, read_list
         sources += list(package("Laplace-Operations", OPS, ["acceptance/corpus_plan.py", "corpus-v1.tsv",

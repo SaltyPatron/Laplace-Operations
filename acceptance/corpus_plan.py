@@ -196,7 +196,7 @@ if __name__ == "__main__":
         inputs += list(package("Laplace-Operations", OPS, [f"cloud/{key}.json" for key in published(read_list())]))
         argv.append("--published")
     if args.snapshot or args.published:
-        inputs += list(package("Laplace-Operations", OPS, ["acceptance/cloud_corpus.py", "acceptance/publisher_fetch.py", "data.tsv"]))
+        inputs += list(package("Laplace-Operations", OPS, ["acceptance/cloud_corpus.py", "acceptance/publisher_fetch.py", "acceptance/gutenberg.py", "gutenberg.tsv", "data.tsv"]))
         for i, path in enumerate(args.snapshot or []):
             inputs.append((f"Laplace-Operations/snapshot-{i}.json", path.read_bytes()))
             argv.extend(["--snapshot", f"snapshot-{i}.json"])

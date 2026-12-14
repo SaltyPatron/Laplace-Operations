@@ -20,6 +20,7 @@ import ud_audit
 import unicode_evidence
 sys.path.insert(0, str(corpus.OPS / "cloud"))
 import publisher
+import gutenberg
 
 
 class CloudCorpus(unittest.TestCase):
@@ -31,6 +32,47 @@ class CloudCorpus(unittest.TestCase):
         self.source.mkdir()
         self.out = self.root / "extracted"
         self.out.mkdir()
+
+    def test_book_ids(self):
+        short = self.source / "plain.txt"
+        short.write_bytes(b"\xef\xbb\xbf*** START OF THE PROJECT GUTENBERG EBOOK 11 ***\r\n")
+        full = self.source / "sloane.txt"
+        full.write_bytes(b"Release date: January 1 [eBook #26535]\n*** START OF THE PROJECT GUTENBERG EBOOK SLOANE ***\n")
+        self.assertEqual(gutenberg.inventory(self.source), {11: short.name, 26535: full.name})
+        self.assertEqual(gutenberg.read_catalog()[26535], "standard-electrical-dictionary-sloane.txt")
+        with patch("subprocess.run") as rsync:
+            gutenberg.acquire(gutenberg.MIRROR, self.source, {11: short.name})
+            with self.assertRaises(ValueError):
+                gutenberg.acquire(gutenberg.MIRROR, self.source, {36776: full.name})
+            rsync.assert_not_called()
+        full.write_bytes(short.read_bytes())
+        with self.assertRaises(ValueError):
+            gutenberg.inventory(self.source)
+
+    def test_mirror_batch(self):
+        def transfer(command, **kwargs):
+            self.assertEqual(kwargs["input"], "11/pg11.txt\n84/pg84.txt\n")
+            for n in [11, 84]:
+                path = Path(command[-1]) / str(n)
+                path.mkdir()
+                (path / f"pg{n}.txt").write_bytes(
+                    f"*** START OF THE PROJECT GUTENBERG EBOOK {n} ***\n".encode())
+        books = {11: "alice.txt", 84: "frankenstein.txt"}
+        with patch("subprocess.run", side_effect=transfer) as rsync:
+            gutenberg.acquire(gutenberg.MIRROR, self.out, books)
+            self.assertEqual(gutenberg.inventory(self.out), books)
+            rsync.assert_called_once()
+
+    def test_invalid_books(self):
+        for bad in [[], [("0", "a.txt")], [("11", "../alice.txt")],
+                    [("11", "a.txt"), ("84", "A.txt")]]:
+            with self.assertRaises(ValueError):
+                gutenberg.selection(bad)
+        for content in [b"Release date: [eBook #11]\n",
+                        b"[eBook #11]\n*** START OF THE PROJECT GUTENBERG EBOOK 84 ***\n"]:
+            (self.out / "invalid.txt").write_bytes(content)
+            with self.assertRaises(ValueError):
+                gutenberg.inventory(self.out)
 
     def test_edition(self):
         (self.root / "example-source").mkdir()

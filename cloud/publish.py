@@ -13,7 +13,7 @@ import time
 from publisher import OPS, declarations
 
 IMAGE = "mirror.gcr.io/library/python@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7"
-FILES = ["data.sh", "archive-checks.tsv", "laplace.env", "machine-env.py", "acceptance/publisher_fetch.py", "cloud/publisher.py"]
+FILES = ["acceptance/gutenberg.py", "data.sh", "archive-checks.tsv", "laplace.env", "machine-env.py", "acceptance/publisher_fetch.py", "cloud/publisher.py"]
 BOOT = """
 import os,json,gzip,base64,subprocess,sys
 from pathlib import Path
@@ -21,6 +21,11 @@ for name,content in json.loads(gzip.decompress(base64.b64decode(os.environ["PACK
     p=Path(name)
     p.parent.mkdir(exist_ok=True,parents=True)
     p.write_text(content)
+if Path("gutenberg.tsv").exists():
+    import shutil
+    if not shutil.which("rsync"):
+        subprocess.run(["apt-get","update","-qq"], check=True)
+        subprocess.run(["apt-get","install","-y","--no-install-recommends","rsync"], check=True)
 subprocess.run([sys.executable,"-B","cloud/publisher.py"], check=True)
 """
 
@@ -41,6 +46,8 @@ def submit(args):
     flags = ["--project=" + project, "--region=" + region]
     if not args.release:
         files = {name: (OPS / name).read_text() for name in [*FILES, "data.tsv", "selection.json"]}
+        if (OPS / "gutenberg.tsv").exists():
+            files["gutenberg.tsv"] = (OPS / "gutenberg.tsv").read_text()
         config = OPS / "build.json"
         config.write_text(json.dumps(build_config(project, args.bucket, files)))
         cmd = [args.gcloud, "builds", "submit", "--no-source", "--async", "--config=" + str(config),
@@ -108,6 +115,8 @@ def main():
         parser.error("Expected distinct recipe names")
     sets, rows = declarations(OPS, OPS.parent / "Laplace-Engine/recipes", names)
     files = list(package("Laplace-Operations", OPS, [*FILES, "cloud/publish.py", "cloud/installation.json"]))
+    if any(row[1] == "gutenberg" for row in rows):
+        files.extend(package("Laplace-Operations", OPS, ["gutenberg.tsv"]))
     files.extend([("Laplace-Operations/selection.json", json.dumps([sets, rows]).encode()),
                   ("Laplace-Operations/data.tsv", "".join("\t".join(row)+"\n" for row in rows).encode())])
     command = ["python3", "-B", "cloud/publish.py", "--worker", "--gcloud", args.gcloud,

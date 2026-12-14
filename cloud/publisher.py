@@ -18,6 +18,7 @@ from contextlib import closing, ExitStack
 OPS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(OPS / "acceptance"))
 from publisher_fetch import acquire, inventory
+import gutenberg
 
 
 def declarations(ops, recipes, names):
@@ -29,7 +30,8 @@ def declarations(ops, recipes, names):
         roots = {line[len(prefix):].split("/")[0] for line in
                  (recipes / name / "source").read_text().splitlines() if line.startswith(prefix)}
         matches = {row[0] for row in rows if row[0].replace("{edition}", "*") in roots
-                   and row[1] not in ("held", "extract") and row[2].startswith("https://")}
+                   and row[1] not in ("held", "extract") and (row[2].startswith("https://") or
+                   (row[1] == "gutenberg" and row[2] == gutenberg.MIRROR))}
         if len(matches) != 1:
             raise ValueError(f"{name} must select exactly one publisher data set")
         selected[name] = matches.pop()
@@ -49,7 +51,14 @@ def fetch(sets, rows, work):
     files = inventory(root, sources.values())
     if not all(any(key.startswith(directory + "/") for key in files) for directory in sources.values()):
         raise ValueError("Missing publisher files")
-    return dict(sources=sources, order=list(sets), declarations=rows, files=files)
+    manifest = dict(sources=sources, order=list(sets), declarations=rows, files=files)
+    for dataset, kind, _, target in rows:
+        if kind == "gutenberg":
+            books = gutenberg.read_catalog()
+            if gutenberg.inventory(root / dataset / target) != books:
+                raise ValueError("Gutenberg editions differ from the selection")
+            manifest["ebooks"] = {str(n): f"{dataset}/{target}/{name}" for n, name in books.items()}
+    return manifest
 
 
 
