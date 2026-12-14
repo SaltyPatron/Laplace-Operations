@@ -64,6 +64,12 @@ def linux(host):
                 sources=setup.get("required_sources", []), connection={"LD_LIBRARY_PATH": str(prefix / "lib")})
 
 
+def cache_fingerprints(engine, env):
+    tier0, = re.findall(r"^tier 0 +([a-f0-9]{64})$", run([engine, "text", CASES[0]], env), re.M)
+    highway, = re.findall(r"^fingerprint +([a-f0-9]{64})$", run([engine, "highway", "--fingerprint"], env), re.M)
+    return tier0, highway
+
+
 def measure(config):
     host = socket.gethostname().split(".")[0].lower()
     if host != config["host"].lower() or config["db"] != "laplace":
@@ -80,8 +86,7 @@ def measure(config):
         raise ValueError("Invalid or collapsed identities in distinct text cases")
     if any(not s["segments"] for s in segments):
         raise ValueError("Empty decomposition")
-    tier0, = re.findall(r"^tier 0 +([a-f0-9]{64})$", run([engine, "text", CASES[0]], env), re.M)
-    highway, = re.findall(r"^fingerprint +([a-f0-9]{64})$", run([engine, "highway", "--fingerprint"], env), re.M)
+    tier0, highway = cache_fingerprints(engine, env)
     # Leaves can live solely in the ROM. Send identical UTF-8 bytes to both
     # extension builds, including embedded CRLF, independently of corpus coverage.
     inputs = ",".join(f"({i},convert_from(decode('{s.encode().hex()}','hex'),'UTF8'))"

@@ -1,0 +1,228 @@
+"""Compare a fixed turn suite across explicit witness selections on the populated desktop.
+
+Example: python acceptance/corpus_effect.py --omit propbank --omit semlink,predicate-matrix
+Each --omit creates a separate comparison. Only read-only, stateless turns run.
+"""
+import argparse
+from fnmatch import fnmatchcase
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from corpus_plan import read_list
+from installed_parity import cache_fingerprints
+from role_evidence import (CASES, JAPANESE, VARIANTS, binding_claims, desktop, read_claims,
+                           read_turn, run, sha256, turn_context, verify_steps)
+
+
+def disambiguate(query, recipes, witness, candidates):
+    """A label can name several releases with different file grammars."""
+    if not re.fullmatch("[0-9a-f]{32}", witness):
+        raise ValueError("Invalid witness identifier")
+    names = query(f"""
+        WITH files AS (
+          SELECT laplace_parts(p.path) AS members
+            FROM physicality w JOIN physicality p ON p.entity=(laplace_parts(w.path))[2]
+           WHERE w.entity='{witness}'::blake3),
+        metadata AS (
+          SELECT (laplace_parts(f.path))[1] AS id FROM files,
+          LATERAL unnest(ARRAY[members[1],members[cardinality(members)]]) ref
+          JOIN physicality f ON f.entity=ref),
+        fields AS (
+          SELECT laplace_parts(p.path) AS ids FROM metadata JOIN physicality p ON p.entity=id),
+        items AS (
+          SELECT ids[2] AS item FROM fields
+          UNION SELECT (laplace_parts(p.path))[2] FROM fields JOIN physicality p ON p.entity=ids[1])
+        SELECT json_agg(DISTINCT laplace_text((laplace_parts(t.path))[2]))
+        FROM items JOIN physicality t ON t.entity=item
+        WHERE (laplace_parts(t.path))[1]=laplace_id('filename')""")
+    if not names:
+        raise ValueError(f"Missing file evidence for {witness}")
+    matches = []
+    for name in candidates:
+        patterns = [pat for path in (recipes / name).glob("*.recipe")
+                    for pat in re.findall(r"^match (\S+)$", path.read_text(encoding="utf8"), re.M)]
+        if all(any(fnmatchcase(f, pattern) for pattern in patterns) for f in names):
+            matches.append(name)
+    return matches
+
+
+def registry(query, recipes):
+    labels = {}
+    for row in read_list():
+        if row["purpose"] == "local":
+            continue
+        source = row["source"]
+        path = recipes / source / "source"
+        if not path.is_file():
+            continue
+        for label in re.findall(r"^witness (.+)$", path.read_text(encoding="utf8"), re.M):
+            labels.setdefault(label, []).append(source)
+    rows = query("""SELECT coalesce(json_agg(json_build_array(name,witness::text,lineage::text)
+                   ORDER BY witness), '[]') FROM laplace_witnesses_named()""")
+    result = {}
+    for name, witness, lineage in rows:
+        if name not in labels:
+            continue
+        candidates = labels[name]
+        if len(candidates) != 1:
+            candidates = disambiguate(query, recipes, witness, candidates)
+        if len(candidates) != 1 or witness in result:
+            raise ValueError(f"Ambiguous source mapping for {name}")
+        result[witness] = dict(source=candidates[0], lineage=lineage or witness)
+    return result
+
+
+def scopes(sources, selected, omissions):
+    registered = {row["source"] for row in sources.values()}
+    base = set(selected or registered)
+    if base - registered:
+        raise ValueError(f"Unregistered selection {sorted(base - registered)}")
+    if not base:
+        raise ValueError("No registered sources")
+    for group in [[]] + omissions:
+        omit = set(group)
+        if omit - base or not base - omit or len(omit) != len(group):
+            raise ValueError(f"Invalid omission {group}")
+        yield sorted(omit), sorted(k for k, row in sources.items() if row["source"] in base - omit)
+
+
+def database_signature(query):
+    return query("""SELECT json_build_object(
+               'database',current_database(), 'pg',current_setting('server_version_num'),
+               'extension',extversion, 'scoped_reader',p.probin,
+               'tier0',laplace_fingerprint(), 'highway',laplace_highway_fingerprint())
+           FROM pg_extension e JOIN pg_proc p
+             ON p.oid='laplace_standings_scoped(blake3[],blake3[])'::regprocedure
+           WHERE e.extname='laplace'""")
+
+
+def probe(engine, env, conn, cases, ids):
+    result = []
+    options = ["--witness-ids", ",".join(ids)] if ids is not None else []
+    for prompt, expected, ordinal in cases:
+        lines = run([str(engine), "turn", "-d", conn, "--read", "--firmware", env["LAPLACE_FIRMWARE"],
+                     "--as", "transfer-check", "--session", "stateless", "--seed", "1",
+                     *options, "--receipt-stdout", "--", prompt], env)
+        events = [json.loads(line) for line in lines.splitlines()]
+        case = dict(prompt=prompt, expected=expected)
+        read_turn(case, events, ordinal)
+        policy = case["policy"]
+        if policy["scoped"] != (ids is not None) or (ids is not None and policy["scope_count"] != len(ids)):
+            raise ValueError("Engine did not apply the selected scope")
+        case["work"], = [e for e in events if e["event"] == "work"]
+        result.append(case)
+    return result
+
+
+def evaluate(cases, query, ids, sources):
+    claims = read_claims(query, cases, ids)
+    for case in cases:
+        if case["disposition"].startswith("truncated:") and not case["work"]["truncated"]:
+            raise ValueError("Truncated disposition disagrees with work counters")
+        selected = binding_claims(case["binding"]) | {s["claim_id"] for s in case["trace"] if s.get("claim_id")}
+        support = {claim: claims.get(claim, {}).get("testimony") or [] for claim in sorted(selected)}
+        if ids is not None and any(not rows or any(t["witness"] not in ids for t in rows) for rows in support.values()):
+            raise ValueError("Selected evidence has no in-scope testimony")
+        case["support"] = support
+        counts = Counter()
+        for rows in support.values():
+            counts.update({sources[t["witness"]]["source"] if t["witness"] in sources else "outside-selection"
+                           for t in rows})
+        case["support_by_source"] = dict(sorted(counts.items()))
+        case["proof"] = verify_steps(case, claims) if case["trace"] else None
+        case["passed"] = bool(case["matched"] and not case["work"]["truncated"] and
+                              (case["proof"] if case["expected"] is not None else not case["trace"]))
+    return dict(cases=cases, passed=sum(c["passed"] for c in cases),
+                answered=sum(c["passed"] and c["expected"] is not None for c in cases),
+                abstained=sum(c["passed"] and c["expected"] is None for c in cases),
+                truncated=sum(bool(c["work"]["truncated"]) for c in cases))
+
+
+def signature(cases):
+    return [(c["prompt_id"], c["firmware_id"], c["program_id"], c["policy"]["fan"],
+             c["policy"]["hops"]) for c in cases]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--only", nargs="+", help="Registered recipe names to use for the baseline")
+    parser.add_argument("--omit", action="append", default=[], help="Recipe or comma-separated group to withhold")
+    parser.add_argument("--suite", choices=["transfer", "variants", "japanese"], default="transfer")
+    parser.add_argument("--case", type=int, action="append", help="Run a one-based case number, repeatable")
+    parser.add_argument("--compare-unscoped", action="store_true", help="Also measure the ordinary unfiltered read")
+    args = parser.parse_args()
+    config = desktop()
+    if args.candidate:
+        config["share"] = config["engine"].parent.parent / "share"
+        config["engine"] = args.candidate.resolve(strict=True)
+    engine, share, env, conn, query = turn_context(config)
+    recipes = share / "recipes"
+    sources = registry(query, recipes)
+    choices = list(scopes(sources, args.only, [x.split(",") for x in args.omit]))
+    tests = [(p, e, None) for p, e in CASES]
+    if args.suite == "japanese":
+        tests = JAPANESE
+    elif args.suite == "variants":
+        tests.extend(VARIANTS)
+    numbers = args.case or list(range(1, len(tests) + 1))
+    if len(numbers) != len(set(numbers)) or not all(1 <= i <= len(tests) for i in numbers):
+        parser.error(f"Expected distinct case numbers from 1 to {len(tests)}")
+    tests = [tests[i-1] for i in numbers]
+    server = database_signature(query)
+    if server["database"] != config["db"] or int(server["pg"]) // 10000 != 18:
+        raise ValueError("Expected PostgreSQL 18 on the declared database")
+    if cache_fingerprints(str(engine), env) != (server["tier0"], server["highway"]):
+        raise ValueError("Engine and PostgreSQL cache generations differ")
+    print(json.dumps(dict(event="inputs", host=config["host"], database=config["db"], engine=sha256(engine),
+                          server=server, case_numbers=numbers,
+                          firmware=sha256(Path(env["LAPLACE_FIRMWARE"])), highway=sha256(config["artifacts"]["highway"]),
+                          suite=args.suite, seed=1, sources=sources)), flush=True)
+    runs = [("baseline", *choices[0])]
+    if args.compare_unscoped:
+        runs.append(("unscoped", [], None))
+    runs.extend(("omit", omit, ids) for omit, ids in choices[1:])
+    if len(runs) > 1:
+        runs.append(("repeat", *choices[0]))
+    before = None
+    incomplete = False
+    for kind, omit, ids in runs:
+        try:
+            cases = probe(engine, env, conn, tests, ids)
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            if kind != "omit":
+                raise
+            incomplete = True
+            failure = (f"process timed out at {error.timeout}s" if isinstance(error, subprocess.TimeoutExpired)
+                       else str(error))
+            print(json.dumps(dict(event="incomplete", omit=omit, scope=ids, error=failure)), flush=True)
+            continue
+        if registry(query, recipes) != sources:
+            raise ValueError("Witness registry changed during comparison")
+        if database_signature(query) != server:
+            raise ValueError("Server or scoped reader changed during comparison")
+        report = evaluate(cases, query, ids, sources)
+        if report["truncated"]:
+            incomplete = True
+        if before is None:
+            before = cases
+        elif signature(before) != signature(cases):
+            raise ValueError("Inputs or program changed during comparison")
+        else:
+            report["changed"] = [i for i, a, b in zip(numbers, before, cases)
+                                 if (a["text"], a["disposition"], a["passed"]) !=
+                                    (b["text"], b["disposition"], b["passed"])]
+        print(json.dumps(dict(event=kind, omit=omit, scope=ids, **report)), flush=True)
+        if kind == "repeat" and (report["changed"] or
+                any({k: v for k, v in a.items() if k != "work"} != {k: v for k, v in b.items() if k != "work"}
+                    for a, b in zip(before, cases))):
+            raise ValueError("Baseline failed to reproduce")
+    return int(incomplete or not all(c["passed"] for c in before))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

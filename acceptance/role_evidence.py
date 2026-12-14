@@ -469,7 +469,7 @@ def verify_binding(case, step, paths):
     return found_focus and len(matched) >= 2 and (p["sense"] == q["sense"] or linked)
 
 
-def read_claims(query, cases):
+def read_claims(query, cases, witnesses=None):
     # Verify the path that supplied the output separately from the path
     # that nominated it. A navigation claim can be unrelated to the answer.
     ids = {s.get(k) for c in cases for s in c.get("trace", []) for k in ("claim_id", "navigation_claim")}
@@ -485,22 +485,33 @@ def read_claims(query, cases):
     if not all(isinstance(v, str) and re.fullmatch("[0-9a-f]{32}", v) for v in ids):
         raise ValueError("Malformed claim ID in turn receipt")
     keys = ",".join(f"'{v}'::blake3" for v in sorted(ids))
+    where = ""
+    standing = "consensus"
+    if witnesses is not None:
+        if not witnesses or any(not re.fullmatch("[0-9a-f]{32}", w) for w in witnesses):
+            raise ValueError("A scoped check requires explicit witness IDs")
+        scope = "ARRAY[" + ",".join(f"'{w}'::blake3" for w in sorted(witnesses)) + "]"
+        where = f" AND a.witness = ANY({scope})"
+        standing = f"laplace_standings_scoped(ARRAY[{keys}],{scope})"
     return query(f"""
+        WITH ratings AS MATERIALIZED (
+            SELECT claim,rating,deviation,matches FROM {standing} WHERE claim IN ({keys})
+        )
         SELECT coalesce(json_object_agg(p.entity::text, json_build_object(
             'ordered',laplace_compose(laplace_parts(p.path))=p.entity,
             'parts',laplace_parts(p.path)::text[],
             'labels',ARRAY(SELECT left(content,120) FROM laplace_labels(laplace_parts(p.path)) ORDER BY i),
             'witnesses',ARRAY(SELECT a.witness::text FROM attestation a
-                              WHERE a.claim=p.entity AND a.witness<>a.claim ORDER BY 1),
+                              WHERE a.claim=p.entity AND a.witness<>a.claim{where} ORDER BY 1),
             'testimony',(SELECT json_agg(json_build_object(
                 'witness',a.witness::text,'lineage',coalesce(a.lineage,r.lineage,a.witness)::text,
                 'trust',coalesce(a.trust,r.trust),'games',a.games,'score',a.score) ORDER BY a.witness)
                 FROM attestation a LEFT JOIN attestation r ON r.claim=a.witness AND r.witness=a.witness
-                WHERE a.claim=p.entity AND a.witness<>a.claim),
-            'rating',(SELECT rating FROM consensus WHERE claim=p.entity),
-            'deviation',(SELECT deviation FROM consensus WHERE claim=p.entity),
-            'positive',(SELECT rating>1500 FROM consensus WHERE claim=p.entity),
-            'matches',(SELECT matches FROM consensus WHERE claim=p.entity))), '{{}}'::json)
+                WHERE a.claim=p.entity AND a.witness<>a.claim{where}),
+            'rating',(SELECT rating FROM ratings WHERE claim=p.entity),
+            'deviation',(SELECT deviation FROM ratings WHERE claim=p.entity),
+            'positive',(SELECT rating>1500 FROM ratings WHERE claim=p.entity),
+            'matches',(SELECT matches FROM ratings WHERE claim=p.entity))), '{{}}'::json)
         FROM physicality p WHERE p.entity IN ({keys})
     """)
 
@@ -561,7 +572,7 @@ def mcp_checker(stack, binary, engine, conn, env, scratch):
     return verify
 
 
-def evaluate(config, coverage_only, variants=False, japanese=False, mcp=None):
+def turn_context(config):
     host = socket.gethostname().split(".")[0].lower()
     if host != config["host"].lower() or config["db"] != "laplace":
         raise ValueError("Unexpected test installation")
@@ -578,6 +589,49 @@ def evaluate(config, coverage_only, variants=False, japanese=False, mcp=None):
     def query(sql):
         return json.loads(run([str(config["psql"]), "-XwAtq", "-v", "ON_ERROR_STOP=1",
                                "-d", conn, "-f", "-"], env, sql))
+    return engine, share, env, conn, query
+
+
+def read_turn(case, events, ordinal=None, japanese=False):
+    expected = case["expected"]
+    resolution, = (e for e in events if e["event"] == "resolve")
+    if resolution.get("turns_before") != 0:
+        raise ValueError("Unexpected history in transfer check session")
+    case["prompt_id"] = resolution.get("prompt")
+    case["prompt_tier"] = resolution.get("prompt_tier")
+    case["occurrences"] = resolution.get("roles")
+    case["binding"] = next((e for e in events if e["event"] == "binding"), None)
+    case["expected_index"] = ordinal
+    case["frontier"] = next((e for e in events if e["event"] == "frontier"), None)
+    case["policy"] = {k: resolution.get(k) for k in ("scoped", "fan", "hops", "scope_count")}
+    result, = (e for e in events if e["event"] == "realize")
+    final, = (e for e in events if e["event"] == "witness")
+    if final.get("witnessed") is not False:
+        raise ValueError("Missing read-only disposition")
+    steps = [e for e in events if e["event"] == "step"]
+    case.update(text=result["text"], disposition=result["disposition"], steps=len(steps),
+                trace=steps, obligations=[e for e in events if e["event"] == "obligations"],
+                **{k: result.get(k) for k in ("firmware_id", "program_id", "decision_id")})
+    abstained = case["disposition"].startswith("abstained")
+    if expected is None:
+        reason = (case["binding"] or {}).get("reason")
+        case["abstention_reason"] = reason
+        case["matched"] = bool(abstained and case["text"] == "" and reason and
+                               reason == case["disposition"] and
+                               "multiple interrogative bindings" not in reason)
+    else:
+        answer = case["text"].strip().rstrip(".").strip()
+        case["matched"] = case["disposition"].startswith("complete") and (
+            answer == expected or (expected == "book" and answer == "a book"))
+    if japanese:
+        case["predicate_spans"] = list(predicate_spans(case))
+    if ordinal is not None:
+        case["matched"] &= (case["binding"] or {}).get("answer_index") == ordinal
+
+
+def evaluate(config, coverage_only, variants=False, japanese=False, mcp=None):
+    engine, share, env, conn, query = turn_context(config)
+    host = config["host"].lower()
     report = dict(host=host, engine=sha256(engine), executable=str(engine), profile=env["LAPLACE_FIRMWARE"], seed=1, cases=[], errors=[],
                   revisions=config.get("revisions"), firmware=sha256(Path(env["LAPLACE_FIRMWARE"])))
     names = {}
@@ -645,41 +699,9 @@ def evaluate(config, coverage_only, variants=False, japanese=False, mcp=None):
                      "--receipt", str(receipt), prompt], env)
                 case["cli_elapsed_ms"] = (time.perf_counter_ns() - start_ns) / 1e6
                 events = [json.loads(line) for line in receipt.read_text(encoding="utf8").splitlines()]
-                resolution, = (e for e in events if e["event"] == "resolve")
-                if resolution.get("turns_before") != 0:
-                    raise ValueError("Unexpected history in transfer check session")
-                case["prompt_id"] = resolution.get("prompt")
-                case["prompt_tier"] = resolution.get("prompt_tier")
-                case["occurrences"] = resolution.get("roles")
-                case["binding"] = next((e for e in events if e["event"] == "binding"), None)
-                case["expected_index"] = ordinal
-                case["frontier"] = next((e for e in events if e["event"] == "frontier"), None)
-                case["policy"] = {k: resolution.get(k) for k in ("scoped", "fan", "hops")}
-                result, = (e for e in events if e["event"] == "realize")
-                final, = (e for e in events if e["event"] == "witness")
+                read_turn(case, events, ordinal, japanese)
                 if mcp:
                     case["mcp"] = check_transport(prompt, i, report["seed"], events)
-                if final.get("witnessed") is not False:
-                    raise ValueError("Missing read-only disposition")
-                steps = [e for e in events if e["event"] == "step"]
-                case.update(text=result["text"], disposition=result["disposition"], steps=len(steps),
-                            trace=steps, obligations=[e for e in events if e["event"] == "obligations"],
-                            **{k: result.get(k) for k in ("firmware_id", "program_id", "decision_id")})
-                abstained = case["disposition"].startswith("abstained")
-                if expected is None:
-                    reason = (case["binding"] or {}).get("reason")
-                    case["abstention_reason"] = reason
-                    case["matched"] = bool(abstained and case["text"] == "" and reason and
-                                           reason == case["disposition"] and
-                                           "multiple interrogative bindings" not in reason)
-                else:
-                    answer = case["text"].strip().rstrip(".").strip()
-                    case["matched"] = case["disposition"].startswith("complete") and (
-                        answer == expected or (expected == "book" and answer == "a book"))
-                if japanese:
-                    case["predicate_spans"] = list(predicate_spans(case))
-                if ordinal is not None:
-                    case["matched"] &= (case["binding"] or {}).get("answer_index") == ordinal
             except (AssertionError, OSError, KeyError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 case["error"] = str(exc)
                 if isinstance(exc, subprocess.TimeoutExpired):
