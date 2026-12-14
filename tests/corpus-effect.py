@@ -16,6 +16,25 @@ import grounding
 
 
 class CorpusEffect(unittest.TestCase):
+    def test_subtitle_coverage_keeps_duplicate_and_archive_only_lines_separate(self):
+        paths = ["OpenSubtitles/en-ja.txt.zip", "OpenSubtitles/en-it.txt.zip", "OpenSubtitles/README"]
+        plan = dict(host="hart-server", release="r", planned=dict(opensubtitles=dict(uncovered_paths=paths)))
+        side = dict(sha256="a" * 64, lines=10)
+        ja = dict(en=side, ja=side)
+        pairs = {"en-it": dict(archive=dict(en=side, it=side), extracted={}, status="archive_only"),
+                 "en-ja": dict(archive=ja, extracted=ja, status="identical")}
+        report = dict(host="hart-server", revisions={"Laplace-Engine": "r"}, pairs=pairs)
+        summary = corpus_delta.subtitle_coverage(plan, report)
+        self.assertEqual(summary["archive_only"], dict(pairs={"en-it": 10}, line_pairs=10))
+        self.assertEqual(summary["identical"]["line_pairs"], 10)
+        for invalid in (dict(report, host="other"), dict(report, pairs={}), dict(report, revisions={}),
+                        dict(revisions=report["revisions"], pairs=pairs)):
+            with self.assertRaises(ValueError):
+                corpus_delta.subtitle_coverage(plan, invalid)
+        pairs["en-it"]["archive"]["it"] = dict(bytes=4)
+        with self.assertRaisesRegex(ValueError, "verified aligned"):
+            corpus_delta.subtitle_coverage(plan, report)
+
     def test_active_modular_client(self):
         with TemporaryDirectory() as root:
             release = Path(root).resolve() / "current"

@@ -3,6 +3,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import socket
 from pathlib import Path
 import sys
 import zipfile
@@ -30,8 +31,8 @@ def stream_fingerprint(data):
     return dict(bytes=size, sha256=sha.hexdigest(), line_breaks=rows, lines=rows + int(not terminal))
 
 
-def subtitles(root, verify=False):
-    """Read original OPUS members in place. Only emit identifiers, counts and hashes."""
+def subtitle_packages(root):
+    """Discover the archive and loose sides once, retaining exact publisher tags."""
     base = root / "OpenSubtitles"
     archives = {p.name.removesuffix(".txt.zip"): p for p in base.glob("*.txt.zip")}
     extracted = {}
@@ -43,7 +44,6 @@ def subtitles(root, verify=False):
         if side in files or not path.is_file() or not path.stat().st_size:
             raise ValueError(f"Empty or duplicate OPUS side {pair}/{side}")
         files[side] = path
-    result = {}
     for pair in sorted(archives.keys() | extracted.keys()):
         sides = pair.split("-")
         if len(sides) != 2 or not all(sides) or sides[0] == sides[1]:
@@ -51,22 +51,33 @@ def subtitles(root, verify=False):
         files = extracted.get(pair, {})
         if files and set(sides) != files.keys():
             raise ValueError(f"Incomplete extracted OPUS pair {pair}")
+        if pair not in archives:
+            yield pair, files, None, {}
+            continue
+        with zipfile.ZipFile(archives[pair]) as archive:
+            members = {}
+            for side in sides:
+                name = f"OpenSubtitles.{pair}.{side}"
+                entries = [e for e in archive.infolist() if e.filename == name]
+                if len(entries) != 1 or not entries[0].file_size:
+                    raise ValueError(f"Missing or ambiguous OPUS member {name}")
+                members[side] = entries[0]
+            yield pair, files, archive, members
+
+
+def subtitles(root, verify=False):
+    """Read original OPUS members in place. Only emit identifiers, counts and hashes."""
+    result = {}
+    for pair, files, archive, entries in subtitle_packages(root):
         plain = {s: fingerprint(f) for s, f in files.items()}
         members = {}
-        if pair in archives:
-            with zipfile.ZipFile(archives[pair]) as archive:
-                for side in sides:
-                    name = f"OpenSubtitles.{pair}.{side}"
-                    entries = [e for e in archive.infolist() if e.filename == name]
-                    if len(entries) != 1 or not entries[0].file_size:
-                        raise ValueError(f"Missing or ambiguous OPUS member {name}")
-                    info = entries[0]
-                    members[side] = dict(bytes=info.file_size)
-                    if verify or files:
-                        with archive.open(info) as data:
-                            members[side] = stream_fingerprint(data)
-                        if members[side]["bytes"] != info.file_size:
-                            raise ValueError(f"Short read for {name}")
+        for side, info in entries.items():
+            members[side] = dict(bytes=info.file_size)
+            if verify or files:
+                with archive.open(info) as data:
+                    members[side] = stream_fingerprint(data)
+                if members[side]["bytes"] != info.file_size:
+                    raise ValueError(f"Short read for {info.filename}")
         for group in (plain, members):
             if group and len({entry.get("lines") for entry in group.values()}) != 1:
                 raise ValueError(f"Unequal alignment sides {pair}")
@@ -112,8 +123,11 @@ if __name__=="__main__":
         config = linux("hart-server")
         root = Path(config["data"])
         if args.subtitles:
+            host = socket.gethostname().split(".")[0].lower()
+            if host != "hart-server":
+                raise ValueError("Unexpected subtitle source host")
             pairs = subtitles(root, args.verify_archives)
-            print(json.dumps(dict(revisions=config["revisions"], pairs=pairs), sort_keys=True))
+            print(json.dumps(dict(host=host, revisions=config["revisions"], pairs=pairs), sort_keys=True))
             sys.exit(int(any(p["status"] == "different" for p in pairs.values())))
         compare(root)
     else:

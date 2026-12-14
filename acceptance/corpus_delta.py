@@ -242,6 +242,42 @@ def compare_installed(left, right):
                 scope=common, trials=trials)
 
 
+def subtitle_coverage(plan, report):
+    """Count aligned lines in packages left out of this installed plan, once per pair."""
+    if (not plan or plan.get("candidate") or plan.get("host", "").lower() != "hart-server" or
+            report.get("host", "").lower() != plan["host"].lower() or
+            not plan.get("release") or report["revisions"].get("Laplace-Engine") != plan["release"]):
+        raise ValueError("OPUS verification requires the matching installed staging plan")
+    row = plan["planned"]["opensubtitles"]
+    if "uncovered_paths" not in row:
+        raise ValueError("Run corpus_plan.py with --file-decisions")
+    uncovered = {path for path in row["uncovered_paths"] if path.endswith(".txt.zip")}
+    counts = defaultdict(dict)
+    for pair, observation in report["pairs"].items():
+        path = f"OpenSubtitles/{pair}.txt.zip"
+        if path not in uncovered:
+            continue
+        archive, files = observation["archive"], observation["extracted"]
+        sides = set(pair.split("-"))
+        if len(sides) != 2 or "" in sides or sides != archive.keys() or (files and sides != files.keys()):
+            raise ValueError(f"Missing alignment side for {pair}")
+        for group in (archive, files):
+            if not group:
+                continue
+            if any(not re.fullmatch("[0-9a-f]{64}", side.get("sha256", "")) or
+                   type(side.get("lines")) is not int or side["lines"] <= 0
+                   for side in group.values()) or len({side["lines"] for side in group.values()}) != 1:
+                raise ValueError(f"Expected verified aligned streams for {pair}")
+        status = ("identical" if archive == files else "different") if files else "archive_only"
+        if observation["status"] != status:
+            raise ValueError(f"Inconsistent comparison for {pair}")
+        counts[status][pair] = next(iter(archive.values()))["lines"]
+        uncovered.remove(path)
+    if uncovered:
+        raise ValueError("Unverified OPUS packages in the installed plan")
+    return {status: dict(pairs=pairs, line_pairs=sum(pairs.values())) for status, pairs in counts.items()}
+
+
 def read_records(path):
     with path.open(encoding="utf-8") as stream:
         return [json.loads(line) for line in stream]
@@ -254,7 +290,10 @@ if __name__ == "__main__":
     mode.add_argument("--plan", type=Path, help="Matching installed output from corpus_plan.py")
     mode.add_argument("--common-scope", type=Path, help="Second receipt set to intersect for --scope-file")
     mode.add_argument("--compare", type=Path, help="Second receipt set from the same scoped trials")
+    parser.add_argument("--subtitles", type=Path, help="Verified OPUS pairs for a staging --plan with file decisions")
     args = parser.parse_args()
+    if args.subtitles and not args.plan:
+        parser.error("--subtitles requires --plan")
     rows = read_records(args.receipts)
     if args.common_scope:
         result = common_scope(rows, read_records(args.common_scope))
@@ -263,4 +302,7 @@ if __name__ == "__main__":
     else:
         plan = json.loads(args.plan.read_text(encoding="utf-8")) if args.plan else None
         result = analyze(rows, plan)
+        if args.subtitles:
+            pairs = json.loads(args.subtitles.read_text(encoding="utf-8-sig"))
+            result["sources"]["opensubtitles"]["uncovered_archives"] = subtitle_coverage(plan, pairs)
     print(json.dumps(result, sort_keys=True))

@@ -8,9 +8,9 @@ import json
 from pathlib import Path
 import socket
 import sys
-import zipfile
 from xml.etree import ElementTree as ET
 
+from corpus_duplicates import subtitle_packages
 from installed_parity import OPS, linux, linux_files
 
 
@@ -68,16 +68,11 @@ def collect(data, group, workers):
                         break
                 else:
                     raise ValueError(str(xml))
-        for path in (data / "OpenSubtitles").glob("*.txt.zip"):
-            pair = path.name.split(".")[0]
-            with zipfile.ZipFile(path) as archive:
-                for code in pair.split("-"):
-                    if not archive.getinfo(f"OpenSubtitles.{pair}.{code}").file_size:
-                        raise ValueError(f"Missing alignment side {pair}/{code}")
-                    stats["OPUS-archives"][code] += 1
-        for path in (data / "OpenSubtitles/extracted").rglob("OpenSubtitles.*-*.*"):
-            if path.name.rsplit(".", 1)[-1] in path.name.split(".")[1].split("-"):
-                stats["OPUS-files"][path.name.rsplit(".", 1)[-1]] += 1
+        for _, files, _, entries in subtitle_packages(data):
+            if entries:
+                stats["OPUS-archives"].update(entries.keys())
+            if files:
+                stats["OPUS-files"].update(files.keys())
         ud, = [p for p in (data / "UD-Treebanks").glob("ud-treebanks-*") if p.is_dir()]
         for path in ud.rglob("*.conllu"):
             stats["UD"][path.name.split("_", 1)[0]] += 1
@@ -195,7 +190,8 @@ def main():
     sys.path.insert(0, str(OPS / "installation"))
     from linux_job import execute, package
     name = "acceptance/corpus_languages.py"
-    files = list(package("Laplace-Operations", OPS, [name, *linux_files("hart-server")]))
+    files = list(package("Laplace-Operations", OPS, [name, "acceptance/corpus_duplicates.py",
+                                                   *linux_files("hart-server")]))
     if args.group=="ud-release":
         if len(args.reports)!=1:
             parser.error("Supply one GCS UD release manifest for language metadata")

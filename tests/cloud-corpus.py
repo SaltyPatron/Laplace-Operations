@@ -164,6 +164,27 @@ class CloudCorpus(unittest.TestCase):
         self.assertEqual((row["root_matches"], row["selected_root"]), (2, "set/2"))
         self.assertNotIn("uncovered_paths", corpus_plan.summarize(lines, ["example"])["example"])
 
+    def test_parallel_inventory_shares_pair_rules_without_reading_payloads(self):
+        ud = self.root / "UD-Treebanks" / "ud-treebanks-release"
+        ud.mkdir(parents=True)
+        (ud / "fr_example.conllu").touch()
+        (self.root / "Tatoeba").mkdir()
+        (self.root / "Tatoeba/sentences_detailed.csv").write_bytes(b"1\teng\tExample\n")
+        root = self.root / "OpenSubtitles" / "another-folder"
+        root.mkdir(parents=True)
+        with zipfile.ZipFile(root.parent / "en-zh_CN.txt.zip", "w") as archive:
+            for side in ("en", "zh_CN"):
+                archive.writestr("OpenSubtitles.en-zh_CN." + side, b"text")
+        for side in ("fr", "de"):
+            (root / ("OpenSubtitles.fr-de." + side)).write_bytes(b"text")
+        with patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("read archive payload")):
+            counts = corpus_languages.collect(self.root, "parallel", 1)
+        self.assertEqual(counts["OPUS-archives"], {"en": 1, "zh_CN": 1})
+        self.assertEqual(counts["OPUS-files"], {"fr": 1, "de": 1})
+        (root / "OpenSubtitles.en-ja.en").write_bytes(b"unpaired")
+        with self.assertRaisesRegex(ValueError, "Incomplete extracted"):
+            corpus_languages.collect(self.root, "parallel", 1)
+
     def test_opus_pairs_keep_script_variants_and_verify_alignment(self):
         root = self.root / "OpenSubtitles"
         root.mkdir()
