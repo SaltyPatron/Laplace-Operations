@@ -3,6 +3,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import subprocess
 import socket
 from pathlib import Path
 import sys
@@ -116,10 +117,19 @@ if __name__=="__main__":
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--subtitles", action="store_true", help="Compare OPUS archives and expanded pairs")
     parser.add_argument("--verify-archives", action="store_true", help="Stream both sides of every OPUS archive")
+    parser.add_argument("--check-reader", action="store_true", help="Exercise installed staging ZIP ingestion on isolated files without database writes")
     args = parser.parse_args()
+    if args.check_reader and (args.subtitles or args.verify_archives):
+        parser.error("Use --check-reader by itself to exercise the installed reader")
     if args.verify_archives and not args.subtitles:
         parser.error("--verify-archives requires --subtitles")
     if args.worker:
+        if args.check_reader:
+            from corpus_plan import installed
+            revision, share, engine, env = installed()
+            print(f"Installed staging Engine {revision}", flush=True)
+            sys.exit(subprocess.run([sys.executable, "-B", "../Laplace-Engine/tests/zip-input.py", engine,
+                                     "--recipes", str(share / "recipes")], env=env, timeout=300).returncode)
         config = linux("hart-server")
         root = Path(config["data"])
         if args.subtitles:
@@ -134,5 +144,11 @@ if __name__=="__main__":
         sys.path.insert(0,str(OPS/"installation"))
         from linux_job import package, execute
         script="acceptance/corpus_duplicates.py"
-        sys.exit(execute("hart-server",package("Laplace-Operations", OPS,[script,*linux_files("hart-server")]),
+        files = [script, *linux_files("hart-server")]
+        if args.check_reader:
+            files.append("acceptance/corpus_plan.py")
+        inputs = list(package("Laplace-Operations", OPS, files))
+        if args.check_reader:
+            inputs.extend(package("Laplace-Engine", OPS.parent / "Laplace-Engine", ["tests/zip-input.py"]))
+        sys.exit(execute("hart-server",inputs,
             ["ionice","-c","3","nice","-n","19","python3","-B",script,"--worker",*sys.argv[1:]],capture=False,timeout=None).returncode)
