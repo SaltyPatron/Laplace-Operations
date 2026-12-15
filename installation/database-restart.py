@@ -117,7 +117,7 @@ def main():
         config = dict(host=socket.gethostname(), database_service=os.environ['LAPLACE_PGSERVICE'],
                       database_data=os.environ['LAPLACE_PGDATA'], pgbin=str(Path(os.environ['LAPLACE_PG_DIR']) / 'bin'),
                       pgsocket=os.environ.get('LAPLACE_PGSOCKET', '/tmp'), port=int(os.environ.get('LAPLACE_PGPORT', '5432')),
-                      pg_os_user=os.environ['LAPLACE_PGUSER'], database='postgres', database_owner=os.environ['LAPLACE_ROLE'],
+                      pg_os_user=os.environ['LAPLACE_PG_SERVICE_ACCOUNT'], database='postgres', database_owner=os.environ['LAPLACE_ROLE'],
                       host_lock=os.environ.get('LAPLACE_HOST_LOCK', str(Path(os.environ['LAPLACE_LOCKS']) / 'host-resource.lock')))
     else:
         config = json.loads(args.configuration.read_text())[args.target]

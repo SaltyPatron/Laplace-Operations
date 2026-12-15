@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Release packaging, controller verification, and systemd activation steps for modular.py."""
 import importlib.util
+import functools
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ try:
 except ImportError:
     pwd = None
 import shutil
+import runpy
 import subprocess
 import time
 import uuid
@@ -59,27 +61,34 @@ def prepared_package(config, program):
     def selected(value):
         return {key: item for key, item in value.items() if key != 'source'}
 
-    def revision(name):
-        result = subprocess.run(['git', '-C', str(Path(config['source']) / name), 'rev-parse', 'HEAD'],
-                                capture_output=True, text=True)
-        return result.stdout.strip() if result.returncode == 0 else None
+    # Hundreds of receipts can refer to the same four checkouts. Inspect each
+    # once, including changes that have not been added to the index.
+    source_revision = runpy.run_path(str(Path(__file__).with_name('source_revision.py')))['source_revision']
 
+    @functools.lru_cache(maxsize=None)
+    def revision(name):
+        if name not in ('Laplace-Native', 'Laplace-Engine', 'Laplace-MCP', 'Laplace-Operations'):
+            return None
+        checkout = Path(config['source']) / name
+        return source_revision(checkout) if (checkout / '.git').exists() else None
+
+    expected = selected(config)
     for prior in sorted(Path(config['receipts']).glob('*/package.json'), reverse=True):
         selection = prior.with_name('selection.json')
-        if not selection.is_file() or selected(json.loads(selection.read_text())) != selected(config):
+        if not selection.is_file() or selected(json.loads(selection.read_text())) != expected:
             continue
         prepared = json.loads(prior.read_text())
         revisions = prepared.get('revisions') or {}
-        if revisions and all(revision(name) == commit for name, commit in revisions.items()):
+        if revisions and all(commit and revision(name) == commit for name, commit in revisions.items()):
             found = usable(Path(prepared['release']))
-            if found:
+            if found and found['revisions'] == revisions and prepared.get('package_id', found['package_id']) == found['package_id']:
                 return found
     return usable(current.resolve(strict=True)) if current.is_symlink() else None
 
 
 def package(config, receipt_path, repair=False, rebuild=False):
     program = Path(config['source']) / 'Laplace-MCP/deployment.py'
-    if repair:
+    if repair and not rebuild:
         prepared = prepared_package(config, program)
         if prepared:
             atomic(receipt_path / 'selection.json', json.dumps(config) + '\n')

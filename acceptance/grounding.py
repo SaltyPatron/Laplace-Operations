@@ -23,6 +23,10 @@ CASES = (
     ("Did Napoleon invent TCP/IP?", ()),
     ("What type of clouds produce thunderstorms?", "cumulonimbus"),
     ("What type of clouds prevent thunderstorms?", ()),
+    ("What type of clouds do not produce thunderstorms?", ()),
+    ("What type of thunderstorms produce clouds?", ()),
+    ("Which clouds produce thunderstorms?", "cumulonimbus"),
+    ("What type of clouds bring thunderstorms?", "cumulonimbus"),
 )
 
 

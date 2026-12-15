@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Package the Windows modular Engine with installed resources and native dependencies."""
 import argparse
-import functools
 import hashlib
 import importlib.util
 import json
@@ -12,6 +11,8 @@ import shutil
 import socket
 import subprocess
 import tempfile
+from source_revision import source_revision
+from windows_packages import native_package, engine_package
 
 STAGING = []
 STORE = None
@@ -198,29 +199,6 @@ def runtime_binaries(config):
     return {'bin/laplace.exe': Path(config['build']) / 'laplace.exe'}
 
 
-@functools.lru_cache(maxsize=None)
-def component_package(name, source, *settings):
-    """A Laplace repository's installed CMake package prefix (package.ps1: built once per revision and settings)."""
-    script = Path(__file__).resolve().parent.parent / 'package.ps1'
-    result = subprocess.run(['pwsh', '-NoProfile', '-File', str(script), name, str(source), *settings],
-                            stdout=subprocess.PIPE, text=True)
-    lines = [line for line in result.stdout.splitlines() if line.strip()]
-    if result.returncode or not lines:
-        raise RuntimeError('package.ps1 ' + name + ' failed: ' + result.stdout)
-    return Path(lines[-1].strip())
-
-
-def native_package(config):
-    """The LaplaceNative package directory for the declared Native source."""
-    return component_package('laplace-native', str(config['native']), 'LAPLACE_NATIVE_TESTS=OFF') / 'lib/cmake/LaplaceNative'
-
-
-def engine_package(config):
-    """The LaplaceEngine package prefix for the declared Engine source, built against the declared Native's package."""
-    return component_package('laplace-engine', str(config['engine']), 'LaplaceNative_DIR=' + native_package(config).as_posix(),
-                             'LAPLACE_INSTALL_RECIPE_RESOURCES=OFF', 'LAPLACE_CONNINFO=')
-
-
 def prepare_runtime(config, force=False):
     clean = ['--clean-first'] if force else []
     package = native_package(config)
@@ -335,13 +313,7 @@ def closure(root, directories):
 
 def verify_candidate(configuration, *, configure_database=False):
     import client
-    executable, environment, description = client.selected(configuration)
-    environment = client.process_environment(environment)
-    environment['PATH'] = str(Path(os.environ['SystemRoot']) / 'System32')
-    client.verify_engine(executable, environment, configure_database=configure_database,
-                         database_host=description['database_host'])
-    if 'Laplace-MCP' in description['revisions']:
-        client.verify_mcp(executable, environment, database=description['database'])
+    client.verify_native_client(configuration, configure_database=configure_database)
 
 
 def main():
@@ -376,19 +348,16 @@ def main():
             if not path.is_absolute() or '..' in path.parts:
                 raise ValueError('Declare an absolute path for ' + key)
     with artifacts.store_lock(STORE):
-        revisions = {}
         repo_sources = [('Laplace-Engine', 'engine'), ('Laplace-Native', 'native')]
         if has_mcp:
             repo_sources.append(('Laplace-MCP', 'mcp'))
-        for name, key in repo_sources:
-            dirty = run(['git', '-C', config[key], 'status', '--porcelain', '--untracked-files=no'])
-            head = run(['git', '-C', config[key], 'rev-parse', 'HEAD'])
-            if dirty:
-                diff_bytes = subprocess.run(['git', '-C', config[key], 'diff', 'HEAD'], capture_output=True, check=True).stdout
-                revisions[name] = head + '-dirty-' + hashlib.sha256(diff_bytes).hexdigest()[:12]
-            else:
-                revisions[name] = head
+        def source_revisions():
+            return {name: source_revision(config[key]) for name, key in repo_sources}
+
+        revisions = source_revisions()
         prepare_runtime(config, args.force)
+        if source_revisions() != revisions:
+            raise ValueError('Client sources changed while building the runtime')
         grammar_source = Path(config['grammars'])
         definitions = Path(config['engine']) / 'recipes/formats/grammars'
         if definitions.is_dir():

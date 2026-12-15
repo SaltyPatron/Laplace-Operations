@@ -6,7 +6,7 @@
 #   tests/tune-pg-plan.sh          every fixture, the invariants, and the plans side by side
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-export LAPLACE_PGDATA=/data/pgdata LAPLACE_PGWAL=/data/pgdata/pg_wal LAPLACE_PG_DIR=/usr/local/pgsql LAPLACE_PGUSER=postgres LAPLACE_PGSERVICE=pgdata LAPLACE_LOCKS=/run/lock/laplace
+export LAPLACE_PGDATA=/data/pgdata LAPLACE_PGWAL=/data/pgdata/pg_wal LAPLACE_PG_DIR=/usr/local/pgsql LAPLACE_PG_SERVICE_ACCOUNT=postgres LAPLACE_PGSERVICE=pgdata LAPLACE_LOCKS=/run/lock/laplace
 export LAPLACE_CONNINFO="host=/tmp port=5432 user=laplace dbname=laplace"
 G=$((1024 * 1024 * 1024))
 #        name          profile    ram_kb     threads cores wal_bytes       shared rot reserved buffers_max

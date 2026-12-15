@@ -27,7 +27,7 @@ EXCLUDED = (
     'laplace-ops', 'storage/**', 'storage.sh', 'installation/storage.py', 'installation/database-storage.py',
     'secrets/enroll-delivery.py', 'secrets/workload-identity.py',
     'verify-admitted-data.py', 'sql/verify-admitted-data.sql',
-    '**/*.ps1', 'installation/package-windows-client.py', 'installation/artifact_store.py',
+    '**/*.ps1', 'installation/package-windows-client.py', 'installation/windows_packages.py', 'installation/artifact_store.py',
     'installation/host-locks.py', 'installation/hart-desktop-*.json',
     'development/installation.json', 'components.lock.tsv',
 )
@@ -47,9 +47,56 @@ def installed_revisions(record):
     values = dict(pairs)
     keys = {'operations', *COMPONENTS}
     if (len(values) != len(pairs) or set(values) - {'inputs'} != keys or
+            ('inputs' in values and not re.fullmatch('[0-9a-f]{64}', values['inputs'])) or
             any(not re.fullmatch('[0-9a-f]{40}', values[key]) for key in keys)):
         raise ValueError('Invalid installed revision receipt')
     return {key: values[key] for key in sorted(keys)}
+
+
+def delivery_key(revisions):
+    return ' '.join(f'{key}={revisions[key]}' for key in ('inputs', *COMPONENTS))
+
+
+def verify_selection(prefix, record):
+    """Check the selected modular entry points even when a deployment was skipped."""
+    revisions = installed_revisions(record)
+    current = prefix / 'current'
+    release = current.resolve(strict=True)
+    if not current.is_symlink() or release.parent != (prefix / 'releases').resolve(strict=True):
+        raise ValueError('Modular selection is outside the declared installation')
+    package = json.loads((release / 'package.json').read_text())
+    identity = hashlib.sha256(json.dumps(package, sort_keys=True).encode()).hexdigest()
+    if package.get('schema') != 'laplace.modular-package/v1' or identity != release.name:
+        raise ValueError('Selected modular package identity differs')
+    expected = {COMPONENTS[key]: revisions[key] for key in ('native', 'engine', 'mcp')}
+    expected['Laplace-Operations'] = revisions['operations']
+    if package['revisions'] != expected:
+        raise ValueError('Selected modular revisions differ from deployment: ' + str(package['revisions']))
+    native = package.get('native_config') == 'laplace.config/v1'
+    support = ('.runtime-lease',) if native else ('libexec/laplace', 'libexec/lpm')
+    for name in ('bin/laplace', 'bin/lpm', *support, 'share/firmware/program.firmware', 'share/manifest/banks.tsv'):
+        path = release / name
+        if not path.resolve(strict=True).is_relative_to(release):
+            raise ValueError('Modular file outside the selected release: ' + name)
+        digest = hashlib.sha256()
+        with path.open('rb') as stream:
+            if native and name.startswith('bin/') and stream.peek(4)[:4] != b'\x7fELF':
+                raise ValueError('Expected a native executable: ' + name)
+            for block in iter(lambda: stream.read(1024 * 1024), b''):
+                digest.update(block)
+        if digest.hexdigest() != package['files'].get(name):
+            raise ValueError('Installed modular file differs: ' + name)
+    if current.resolve(strict=True) != release:
+        raise ValueError('Modular selection changed during readback')
+    return revisions
+
+
+def selected_revisions(record):
+    manifest = subprocess.check_output([sys.executable, '-B', LOCK.parent / 'installation/modular.py',
+                                        'select'], text=True).strip()
+    if not manifest:
+        raise ValueError('Staging has no modular runtime declaration')
+    return verify_selection(Path(json.loads(Path(manifest).read_text())['prefix']), record)
 
 
 def dispatched(repo, key, revision, request):
@@ -220,10 +267,13 @@ def main():
         event = {'client_payload': {'repository': sys.argv[2], 'sha': sys.argv[3]}}
         print(json.dumps(resolve(owner, 'repository_dispatch', event, query, published_lock(owner)), indent=2))
         return
+    if len(sys.argv) == 3 and sys.argv[1] == 'verify-selection':
+        selected_revisions(sys.argv[2])
+        return
     if sys.argv[1:] == ['installed']:
         record = Path(os.environ['LAPLACE_WORK']) / 'deployed-revisions'
         with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-            for key, sha in installed_revisions(record.read_text()).items():
+            for key, sha in selected_revisions(record.read_text()).items():
                 print(f'{key}={sha}', file=output)
         return
     if len(sys.argv) >= 2 and sys.argv[1] == 'write-lock':
@@ -256,6 +306,7 @@ def main():
     revisions['locked'] = str(revisions == baseline).lower()
     revisions['native_run'] = verified_native_run(os.environ['GITHUB_REPOSITORY_OWNER'], revisions['native'], request)
     revisions['inputs'] = runtime_key()
+    revisions['key'] = delivery_key(revisions)
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
         for key, sha in revisions.items():
             output.write(f'{key}={sha}\n')

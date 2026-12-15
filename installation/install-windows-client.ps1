@@ -47,7 +47,7 @@ try {
     if ($bin -notin @($userPath -split ';' | ForEach-Object { $_.TrimEnd('\') })) {
         [Environment]::SetEnvironmentVariable('PATH', (($userPath.TrimEnd(';') + ';' + $bin).TrimStart(';')), 'User')
     }
-    Write-Host "Installed laplace and laplace-ops. Run laplace --where, laplace status, or laplace-ops runs from any directory."
+    Write-Host "Installed laplace, lpm and laplace-ops. Run laplace --where, lpm --where or laplace-ops runs from any directory."
 } finally {
     Remove-Item -LiteralPath $connection -ErrorAction SilentlyContinue
 }

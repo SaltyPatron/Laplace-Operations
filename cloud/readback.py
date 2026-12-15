@@ -54,7 +54,7 @@ def inspect():
         raise ValueError("Unexpected Linux host")
     machine = Path("/etc/laplace/machine.env")
     config = {}
-    names = "PGHOST PGPORT PG_DIR PG_PREFIX PGDATA PGSERVICE ROLE DBNAME PGUSER INSTALL_PREFIX SRC WORK BUILD DATA LOCKS IDLE_STOP_MINUTES SOURCES APP_DBNAME"
+    names = "PGHOST PGPORT PG_DIR PG_PREFIX PGDATA PGSERVICE ROLE DBNAME PG_SERVICE_ACCOUNT INSTALL_PREFIX SRC WORK BUILD DATA LOCKS IDLE_STOP_MINUTES SOURCES APP_DBNAME"
     allowed = {"LAPLACE_" + name for name in names.split()}
     if machine.is_file():
         for line in machine.read_text().splitlines():

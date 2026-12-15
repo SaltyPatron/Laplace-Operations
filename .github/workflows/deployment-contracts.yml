@@ -122,6 +122,7 @@ jobs:
           bash tests/secrets-recovery.sh
           LAPLACE_MONOREPO="$GITHUB_WORKSPACE/Laplace" python3 -B acceptance/runtime_check.py --suite
           python3 tests/dependency-revisions.py
+          python3 -B tests/source-revision.py
           python3 tests/development-database.py
           LAPLACE_MONOREPO="$GITHUB_WORKSPACE/Laplace" pwsh -NoProfile -File tests/application-runtime-verification.ps1
           python3 tests/modular-installation.py

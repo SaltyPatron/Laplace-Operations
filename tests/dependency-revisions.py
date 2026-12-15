@@ -92,9 +92,10 @@ class VersionLock(unittest.TestCase):
                 return resolver.runtime_key(root)
             key = change('deploy.sh')
             for path in ('laplace-ops', 'audit/operations.mjs', 'laplace.ps1', 'components.lock.tsv',
-                         'agents/skills/example/SKILL.md', '.github/workflows/operate.yml'):
+                         'agents/skills/example/SKILL.md', '.github/workflows/operate.yml', 'installation/windows_packages.py'):
                 self.assertEqual(key, change(path), path)
-            for path in ('installation/modular.py', 'package.sh', 'toolchain/determinism.tsv', 'laplace.env'):
+            for path in ('installation/modular.py', 'package.sh', 'installation/source_revision.py',
+                         'toolchain/determinism.tsv', 'laplace.env'):
                 updated = change(path)
                 self.assertNotEqual(key, updated, path)
                 key = updated
@@ -116,7 +117,7 @@ class VersionLock(unittest.TestCase):
         record = ' '.join(f'{k}={v}' for k, v in data.items())
         self.assertEqual(resolver.installed_revisions(record), data)
         self.assertEqual(resolver.installed_revisions(record + ' inputs=' + 'b' * 64), data)
-        for invalid in (record + ' mcp=main', record.replace('engine=', 'missing='), record[:-1]):
+        for invalid in (record + ' mcp=main', record.replace('engine=', 'missing='), record[:-1], record + ' inputs=invalid'):
             with self.assertRaises(ValueError):
                 resolver.installed_revisions(invalid)
 

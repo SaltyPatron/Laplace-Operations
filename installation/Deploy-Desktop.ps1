@@ -71,9 +71,11 @@ $scope=if($modular){if($mono.Count){'all'}else{'modular'}}else{'monorepo'}
 $steps=@()
 $hostOperator="installation/$($env:COMPUTERNAME.ToLowerInvariant())-operator.json"
 $opsEnv=@('Laplace-Operations:laplace.env','Laplace-Operations:laplace.env.ps1')
+$packageInputs=$opsEnv+@('Laplace-Operations:package.ps1','Laplace-Operations:installation/source_revision.py','Laplace-Operations:toolchain')
+$clientInputs=$packageInputs+@('Laplace-Operations:installation/windows_packages.py','Laplace-Operations:installation/artifact_store.py','Laplace-Operations:installation/client.py')
 if($selected.Contains('postgres')){
     $steps+=@{name='Apply and verify PostgreSQL tuning';script="$operations/tune-pg.ps1";arguments=@();inputs=$opsEnv+@('Laplace-Operations:tune-pg.ps1',"Laplace-Operations:$hostOperator",'Salty-Suite')}
-    $steps+=@{name='Build and install Laplace PostgreSQL extension';script="$operations/build.ps1";arguments=@('install','-ExtensionOnly');inputs=$opsEnv+@('Laplace-Native','Laplace-postgres','Laplace-Operations:build.ps1','Laplace-Operations:native-package.ps1','Laplace-Operations:toolchain')}
+    $steps+=@{name='Build and install Laplace PostgreSQL extension';script="$operations/build.ps1";arguments=@('install','-ExtensionOnly');inputs=$packageInputs+@('Laplace-Native','Laplace-postgres','Laplace-Operations:build.ps1','Laplace-Operations:native-package.ps1')}
     $steps+=@{name='Reset PostgreSQL extension paths and rebind functions';script="$PSScriptRoot/Reset-PgExtensionPaths.ps1";arguments=@();inputs=$opsEnv+@('Laplace-Native','Laplace-postgres','Laplace-Operations:installation/Reset-PgExtensionPaths.ps1',"Laplace-Operations:$hostOperator")}
 }
 if($mono.Count){
@@ -82,12 +84,12 @@ if($mono.Count){
     }else{
         $arguments=@('-Publish','-ComponentSelection',($mono -join ','))
         if($Force){$arguments+='-Force'}
-        $steps+=@{name='Build selected components, compose and activate IIS';script="$source/deploy/windows/Build-IisPackage.ps1";arguments=$arguments;component_receipt=$true;inputs=$opsEnv+@('Laplace:app','Laplace:db','Laplace:web','Laplace:deploy/windows','Laplace-Native','Laplace-postgres','Laplace-Engine')}
+        $steps+=@{name='Build selected components, compose and activate IIS';script="$source/deploy/windows/Build-IisPackage.ps1";arguments=$arguments;component_receipt=$true;selection='iis';inputs=$clientInputs+@('Laplace:app','Laplace:db','Laplace:web','Laplace:deploy/windows','Laplace:scripts/windows-components.py','Laplace:scripts/documentation.py','Laplace:scripts/web-artifact.py','Laplace:.github/actions/documentation/action.yml','Laplace-Native','Laplace-postgres','Laplace-Engine')}
     }
 }
 if($selected.Contains('modular')){
     $arguments=@('-Installation',$ModularInstallation,'-ConfigureDatabase');if($Force){$arguments+='-Force'}
-    $steps+=@{name='Package modular Native, Engine and MCP; update installed client';script="$PSScriptRoot/install-windows-client.ps1";arguments=$arguments;inputs=$opsEnv+@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:toolchain','Laplace-Operations:installation/install-windows-client.ps1','Laplace-Operations:installation/package-windows-client.py','Laplace-Operations:installation/install-client.py','Laplace-Operations:installation/storage.ps1','Laplace-Operations:installation/desktop-clients.ps1')}
+    $steps+=@{name='Package modular Native, Engine and MCP; update installed client';script="$PSScriptRoot/install-windows-client.ps1";arguments=$arguments;selection='modular';inputs=$clientInputs+@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:installation/install-windows-client.ps1','Laplace-Operations:installation/package-windows-client.py','Laplace-Operations:installation/install-client.py','Laplace-Operations:installation/storage.ps1','Laplace-Operations:installation/desktop-clients.ps1')}
 }
 if($selected.Contains('modular')){
     # Fingerprint the same schema selected by -SourcePath, independently of the native package.
@@ -99,7 +101,7 @@ if($selected.Contains('modular')){
             throw "Missing substrate SQL before deployment: $path"
         }
     }
-    $steps+=@{name='Migrate the installed modular substrate, select server-local caches and grant its readers';command='py';arguments=@('-3',"$PSScriptRoot/deploy-client.py",'--configuration',$modular.operator_client.configuration,'--schema',$schema,'--psql',(Join-Path $env:LAPLACE_PG_DIR 'bin/psql.exe'));inputs=$schemaInputs+@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:installation/deploy-client.py','Laplace-Operations:installation/client.py','Laplace-Operations:installation/database.py')}
+    $steps+=@{name='Migrate the installed modular substrate, select server-local caches and grant its readers';command='python';arguments=@('-B',"$PSScriptRoot/deploy-client.py",'--configuration',$modular.operator_client.configuration,'--schema',$schema,'--psql',(Join-Path $env:LAPLACE_PG_DIR 'bin/psql.exe'));selection='modular';inputs=$schemaInputs+@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:installation/deploy-client.py','Laplace-Operations:installation/client.py','Laplace-Operations:installation/database.py')}
 }
 if($selected.Contains('uci')){
     $steps+=@{name='Publish the desktop UCI connector and bind its engine to the selected local substrate';script="$PSScriptRoot/desktop-uci.ps1";arguments=@('-IisInstallation',$installation,'-Publish');inputs=$opsEnv+@('Laplace:app','Laplace-UCI','Laplace-Operations:installation/desktop-uci.ps1','Laplace-Operations:installation/storage.ps1','Laplace-Operations:development')}
@@ -133,17 +135,55 @@ function Get-StepDigest($step) {
         $path = switch ($repo) { 'Laplace-Operations' { $operations } 'Laplace' { $source } default { Join-Path $env:LAPLACE_SRC $repo } }
         $git = @('-c',"safe.directory=$path",'-C',$path)
         $spec = if ($relative) { $relative } else { '.' }
-        $tree = (& git @git rev-parse "HEAD:$($relative)" 2>$null); if ($LASTEXITCODE) { return $null }
+        $others = @(& git @git -c core.quotepath=false ls-files --others --exclude-standard -- $spec 2>$null)
+        if ($LASTEXITCODE) { return $null }
+        $tree = (& git @git rev-parse --verify "HEAD:$($relative)" 2>$null)
+        if ($LASTEXITCODE) {
+            # A newly declared build input can exist only in the worktree.
+            if (-not $others.Count) { return $null }
+            $tree = 'untracked'
+        }
         $parts.Add("$declared=$("$tree".Trim())")
         $diff = (& git @git diff HEAD --no-ext-diff --binary -- $spec 2>$null) -join "`n"
+        if ($LASTEXITCODE) { return $null }
         if ($diff) { $parts.Add("$declared-uncommitted=$diff") }
-        foreach ($file in @(& git @git ls-files --others --exclude-standard -- $spec 2>$null)) {
+        foreach ($file in $others) {
             $full = Join-Path $path $file
-            if (Test-Path -LiteralPath $full -PathType Leaf) { $parts.Add("$declared-untracked=$file=$((Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash)") }
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { return $null }
+            $parts.Add("$declared-untracked=$file=$((Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash)")
         }
     }
     $bytes = [Text.Encoding]::UTF8.GetBytes(($parts -join "`n"))
     return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+}
+function Get-StepSelection([string]$Name) {
+    if ($Name -eq 'iis') {
+        $web = Join-Path $config.directory 'web'
+        $active = Get-Content -LiteralPath (Join-Path $web 'active.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($active.revision -cnotmatch '^[a-f0-9]{7,64}$') { throw 'Invalid IIS selection' }
+        $release = Join-Path $web "releases/$($active.revision)"
+        $webConfig = Join-Path $web 'web.config'
+        [xml]$xml = Get-Content -LiteralPath $webConfig -Raw -ErrorAction Stop
+        $worker = $xml.configuration.'system.webServer'.aspNetCore
+        $runtime = @($worker.environmentVariables.environmentVariable | Where-Object name -eq 'LAPLACE_CONFIG')
+        if ($runtime.Count -ne 1 -or $worker.processPath -ine ".\releases\$($active.revision)\Laplace.Endpoints.OpenAICompat.exe") {
+            throw 'IIS worker selection differs from active.json'
+        }
+        $file = [IO.Path]::GetFullPath($runtime[0].value)
+        if ([IO.Path]::GetDirectoryName($file) -ine [IO.Path]::GetFullPath((Join-Path $config.directory 'state')) -or
+            [IO.Path]::GetFileName($file) -cnotmatch '^runtime-[a-f0-9]{64}\.json$') { throw 'Unexpected IIS runtime configuration' }
+        $files = @((Join-Path $release 'iis-package.json'), $webConfig, $file)
+    } elseif ($Name -eq 'modular') {
+        $installed = Get-Content -LiteralPath $modular.installed_config -Raw -ErrorAction Stop | ConvertFrom-Json
+        $release = [IO.Path]::GetFullPath($installed.release)
+        if ([IO.Path]::GetDirectoryName($release) -ine [IO.Path]::GetFullPath((Join-Path $modular.prefix 'releases'))) { throw 'Invalid modular selection' }
+        $bin = Join-Path $env:LOCALAPPDATA 'Laplace/bin'
+        $files = @((Join-Path $release 'package.json'), $modular.installed_config, $modular.operator_client.configuration,
+                   (Join-Path $bin 'laplace.cmd'), (Join-Path $bin 'laplace-ops.cmd'))
+        if ($modular.mcp) { $files += Join-Path $bin 'lpm.cmd' }
+    } else { throw "Unknown delivery selection $Name" }
+    $hashes = (Get-FileHash -LiteralPath $files -Algorithm SHA256 -ErrorAction Stop).Hash
+    return "$release|$($hashes -join '|')"
 }
 $digestsPath = Join-Path $env:LAPLACE_WORK 'operations/desktop-step-digests.json'
 $digests = @{}
@@ -197,6 +237,7 @@ try {
     if(-not $Package){. $developerShell}
     $tools=@('pwsh','git')
     if(-not $Package){
+        $tools+='python'
         if($selected.Contains('modular') -or @($mono | Where-Object {$_ -ne 'web'}).Count){$tools+=@('cmake','ninja','icx')}
         if(@($mono | Where-Object {$_ -in @('api','cli','uci','migrations')}).Count){$tools+='dotnet'}
         if($selected.Contains('web')){$tools+=@('node','npm')}
@@ -216,7 +257,13 @@ try {
         Write-Host "`n[$($i+1)/$($steps.Count)] $($step.name)" -ForegroundColor Cyan
         $digest = if ($step.inputs -and -not $Force -and -not $Package) { Get-StepDigest $step } else { $null }
         $record.inputs_digest = $digest
-        if ($digest -and $digests[$step.name] -eq $digest) {
+        $unchanged = $digest -and $digests[$step.name] -eq $digest
+        $selectionKey = "selection:$($step.name)"
+        if ($unchanged -and $step.selection) {
+            try { $unchanged = $digests[$selectionKey] -ceq (Get-StepSelection $step.selection) }
+            catch { $unchanged = $false }
+        }
+        if ($unchanged) {
             $record.status = 'unchanged'; $record.finished_utc = [DateTime]::UtcNow.ToString('o'); $record.seconds = 0; $record.exit_code = 0
             Write-Host "Unchanged inputs ($($digest.Substring(0,12))): already produced; not run." -ForegroundColor Green
             continue
@@ -243,10 +290,16 @@ try {
             throw "$($step.name) failed (exit $exitCode). Log: $log"
         }
         $record.status = 'passed'
+        if ($step.selection) { $digests[$selectionKey] = Get-StepSelection $step.selection }
         if ($digest) {
             $digests[$step.name] = $digest
+        } else {
+            $digests.Remove($step.name)
+        }
+        if ($step.inputs) {
             $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $digestsPath)
-            $digests | ConvertTo-Json | Set-Content -LiteralPath $digestsPath
+            $digests | ConvertTo-Json | Set-Content -LiteralPath "$digestsPath.new"
+            Move-Item -LiteralPath "$digestsPath.new" -Destination $digestsPath -Force
         }
         Write-Host "Completed in $($record.seconds)s." -ForegroundColor Green
     }

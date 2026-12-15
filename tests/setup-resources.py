@@ -20,7 +20,7 @@ class SetupResources(unittest.TestCase):
             env = dict(os.environ, here=str(ROOT), LAPLACE_LOCKS=temporary,
                        LAPLACE_HOST_LOCK=str(Path(temporary) / 'host.lock'),
                        LAPLACE_HOST_LOCK_WAIT_SECONDS='0', STATE=str(state), TRACE=str(trace),
-                       PGUSER='test-postgres', PGBIN='/fixture/bin', PGDATA='/fixture/data',
+                       PG_OS_USER='test-postgres', PGBIN='/fixture/bin', PGDATA='/fixture/data',
                        SERVICE='test-pg', MODE='try', NEED='16994', FREE='17503', GROUP='122',
                        PENDING='', INGEST='0', BUSY='0', ADOPT='1')
             env.update(changes)
@@ -46,7 +46,7 @@ runuser() {
 }
 awk() { if [[ ${@: -1} == /proc/meminfo ]]; then echo "$FREE"; else command awk "$@"; fi; }
 sysctl() { [[ "$*" == '-n vm.hugetlb_shm_group' ]]; echo "$GROUP"; }
-id() { [[ "$*" == "-G $PGUSER" ]]; echo '122 121'; }
+id() { [[ "$*" == "-G $PG_OS_USER" ]]; echo '122 121'; }
 systemctl() {
   [[ "$*" == "restart $SERVICE.service" ]]
   echo restart >> "$TRACE"
@@ -98,7 +98,7 @@ if [[ $BUSY == 1 ]]; then exec 9>>"$LAPLACE_HOST_LOCK"; flock -x 9; fi
         for current, expected, success in (('0', '345', True), ('678', '678', True), ('999', '', False)):
             program = r'''
 set -euo pipefail
-PGUSER=fixture-postgres
+PG_OS_USER=fixture-postgres
 sysctl() { echo "$CURRENT"; }
 id() { if [[ $1 == -g ]]; then echo 345; else echo '345 678'; fi; }
 ''' + GROUP + '\nhugepage_access_group\n'

@@ -18,7 +18,7 @@
     "LAPLACE_PGDATA": "/data/pgdata",
     "LAPLACE_PGWAL": "/data/pgdata/pg_wal",
     "LAPLACE_PGTEMP": "/data/pgtemp",
-    "LAPLACE_PGUSER": "postgres",
+    "LAPLACE_PG_SERVICE_ACCOUNT": "postgres",
     "LAPLACE_PGSERVICE": "pgdata",
     "LAPLACE_PGPORT": "5432",
     "LAPLACE_ROLE": "laplace",

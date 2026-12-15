@@ -59,6 +59,12 @@ class Installation(unittest.TestCase):
         with patch.object(modular, 'package_api', return_value=api):
             (receipt / 'package.json').write_text(json.dumps({'release': str(built), 'revisions': {'Laplace-MCP': head}}))
             self.assertEqual(modular.prepared_package(config, 'checkout-controller')['release'], str(built))
+            api.verify_package.return_value['revisions']['Laplace-MCP'] = '0' * 40
+            self.assertEqual(modular.prepared_package(config, 'checkout-controller')['release'], str(current))
+            api.verify_package.return_value['revisions']['Laplace-MCP'] = head
+            (source / 'new.c').write_bytes(b'int local_change;')
+            self.assertEqual(modular.prepared_package(config, 'checkout-controller')['release'], str(current))
+            (source / 'new.c').unlink()
             # Another revision is another package: the installed release is repaired instead.
             (receipt / 'package.json').write_text(json.dumps({'release': str(built), 'revisions': {'Laplace-MCP': '0' * 40}}))
             self.assertEqual(modular.prepared_package(config, 'checkout-controller')['release'], str(current))

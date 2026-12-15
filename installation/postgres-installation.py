@@ -104,7 +104,7 @@ def inspect(config):
     connection = [pgbin / 'psql', '-X', '-w', '-v', 'ON_ERROR_STOP=1', '-At',
                   '-h', config.get('LAPLACE_PGSOCKET', '/tmp'), '-p', config['LAPLACE_PGPORT']]
     if os.geteuid() == 0:
-        connection = ['runuser', '-u', config['LAPLACE_PGUSER'], '--', *connection]
+        connection = ['runuser', '-u', config['LAPLACE_PG_SERVICE_ACCOUNT'], '--', *connection]
     else:
         connection += ['-U', config['LAPLACE_ROLE']]
 

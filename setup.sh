@@ -84,8 +84,8 @@ if [[ -n ${LAPLACE_APP_PGDATA:-} && $LAPLACE_APP_PGDATA != "$LAPLACE_PGDATA" ]];
 fi
 setup_runtime_verified=0
 op=${SUDO_USER:-$(id -un)}; ophome=$(getent passwd "$op" | cut -d: -f6)
-PGDATA=$LAPLACE_PGDATA; PGWAL=$LAPLACE_PGWAL; PGTEMP=$LAPLACE_PGTEMP; PGUSER=$LAPLACE_PGUSER; PGBIN=$LAPLACE_PG_DIR/bin; PREFIX=$LAPLACE_PREFIX; SERVICE=$LAPLACE_PGSERVICE
-as_pg(){ su "$PGUSER" -c "$*" </dev/null; }                                     # as the server's user; never reads our stdin
+PGDATA=$LAPLACE_PGDATA; PGWAL=$LAPLACE_PGWAL; PGTEMP=$LAPLACE_PGTEMP; PG_OS_USER=$LAPLACE_PG_SERVICE_ACCOUNT; PGBIN=$LAPLACE_PG_DIR/bin; PREFIX=$LAPLACE_PREFIX; SERVICE=$LAPLACE_PGSERVICE
+as_pg(){ su "$PG_OS_USER" -c "$*" </dev/null; }                                     # as the server's user; never reads our stdin
 as_op(){ su -s /bin/bash "$op" -c "$*" </dev/null; }                              # as whoever ran this (an agent has no shell of its own)
 q(){ as_pg "$PGBIN/psql -X -h /tmp -d postgres -Atc \"$1\""; }                  # one statement, its value
 run(){ as_pg "$PGBIN/psql -X -h /tmp -d postgres -qc \"$1\"" >/dev/null; }        # one statement, done
@@ -132,14 +132,14 @@ Fathom      $LAPLACE_DEPSRC/Fathom/src/tbprobe.c   source   https://github.com/j
 # Who may connect, and how: the whole file, not a line added to whatever is there.
 HBA="# Laplace (setup.sh). Local: the server's own user and the operator, over the socket. The network: laplace and postgres, scram over TLS; postgres also by password from the host itself.
 include_if_exists pg_hba.operator.conf
-local     all   $PGUSER                           peer
+local     all   $PG_OS_USER                           peer
 local     all   $LAPLACE_ROLE                     peer map=laplace
 host      all   $LAPLACE_ROLE  127.0.0.1/32       scram-sha-256
 host      all   $LAPLACE_ROLE  ::1/128            scram-sha-256
 hostssl   all   $LAPLACE_ROLE  $LAPLACE_LAN       scram-sha-256
-host      all   $PGUSER        127.0.0.1/32       scram-sha-256
-host      all   $PGUSER        ::1/128            scram-sha-256
-hostssl   all   $PGUSER        $LAPLACE_LAN       scram-sha-256
+host      all   $PG_OS_USER        127.0.0.1/32       scram-sha-256
+host      all   $PG_OS_USER        ::1/128            scram-sha-256
+hostssl   all   $PG_OS_USER        $LAPLACE_LAN       scram-sha-256
 include_if_exists pg_hba.remote.conf
 include_if_exists pg_hba.runtime.conf
 include_if_exists pg_hba.modular.conf
@@ -147,7 +147,7 @@ hostnossl all   all            0.0.0.0/0          reject
 "
 # Who operates Laplace on this machine is the shared group: every member connects over the socket as $LAPLACE_ROLE,
 # and has the role's password in ~/.pgpass. Not whoever happened to run this script.
-operators(){ { getent group "$LAPLACE_GROUP" | cut -d: -f4 | tr , '\n'; echo "$LAPLACE_AGENT_USER"; echo "$PGUSER"; } | grep . | sort -u; }
+operators(){ { getent group "$LAPLACE_GROUP" | cut -d: -f4 | tr , '\n'; echo "$LAPLACE_AGENT_USER"; echo "$PG_OS_USER"; } | grep . | sort -u; }
 ident(){ echo "# who connects over the socket as $LAPLACE_ROLE: the members of $LAPLACE_GROUP, the agent, the server's user"
          echo 'include_if_exists pg_ident.operator.conf'
          echo 'include_if_exists pg_ident.runtime.conf'
@@ -254,7 +254,7 @@ packages(){ part packages
     v=$(curl -fsSL https://api.github.com/repos/Kitware/CMake/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
     curl -fsSL "https://github.com/Kitware/CMake/releases/download/v$v/cmake-$v-linux-x86_64.tar.gz" | tar xz -C "$PREFIX" --strip-components=1 --exclude='*/doc' --exclude='*/man'
     say "CMake" "$("$PREFIX/bin/cmake" --version | sed -n '1s/.* //p') installed under $PREFIX" ;; esac
-  id "$PGUSER" >/dev/null 2>&1 || { useradd -r -m -d "/var/lib/$PGUSER" -s /bin/bash "$PGUSER"; say "user $PGUSER" "made"; }
+  id "$PG_OS_USER" >/dev/null 2>&1 || { useradd -r -m -d "/var/lib/$PG_OS_USER" -s /bin/bash "$PG_OS_USER"; say "user $PG_OS_USER" "made"; }
   # the users and groups: the server's user; the group the operator and the agent share; the group that installs extensions
   getent group "$LAPLACE_GROUP" >/dev/null || groupadd -r "$LAPLACE_GROUP"
   getent group "$LAPLACE_PG_GROUP" >/dev/null || groupadd -r "$LAPLACE_PG_GROUP"
@@ -266,9 +266,9 @@ packages(){ part packages
 hugepage_access_group(){
   local group
   group=$(sysctl -n vm.hugetlb_shm_group)
-  if [ "$group" = 0 ]; then id -g "$PGUSER"
-  elif id -G "$PGUSER" | tr ' ' '\n' | grep -qx "$group"; then printf '%s\n' "$group"
-  else echo "vm.hugetlb_shm_group=$group excludes $PGUSER; refusing to replace another workload's access group" >&2; return 1; fi
+  if [ "$group" = 0 ]; then id -g "$PG_OS_USER"
+  elif id -G "$PG_OS_USER" | tr ' ' '\n' | grep -qx "$group"; then printf '%s\n' "$group"
+  else echo "vm.hugetlb_shm_group=$group excludes $PG_OS_USER; refusing to replace another workload's access group" >&2; return 1; fi
 }
 kernel()( part kernel
   . "$here/operation-lock.sh"
@@ -284,7 +284,7 @@ kernel()( part kernel
   group=$(hugepage_access_group)
   printf 'vm.nr_hugepages = %s\nvm.hugetlb_shm_group = %s\nkernel.kptr_restrict = 0\nkernel.perf_event_paranoid = 0\n' "$want" "$group" > /etc/sysctl.d/60-laplace.conf   # the profilers see the kernel's symbols
   sysctl -q -p /etc/sysctl.d/60-laplace.conf; say "vm.nr_hugepages" "$want (the server needs $need)   reserved now: $(awk '/HugePages_Total/{print $2}' /proc/meminfo)"
-  say "huge page access" "$PGUSER via OS group $group"
+  say "huge page access" "$PG_OS_USER via OS group $group"
 )
 deps(){ part dependencies
   set +u; . /opt/intel/oneapi/setvars.sh >/dev/null 2>&1 || true; set -u
@@ -334,16 +334,16 @@ deps(){ part dependencies
   shared
 }
 cluster(){ part cluster
-  install -d -o "$PGUSER" -g "$PGUSER" -m 700 "$PGDATA" "$PGWAL" "$PGTEMP"
+  install -d -o "$PG_OS_USER" -g "$PG_OS_USER" -m 700 "$PGDATA" "$PGWAL" "$PGTEMP"
   if [ ! -f "$PGDATA/PG_VERSION" ]; then
     # initdb wants an empty directory and the WAL directory is a mount: initialise beside it, then move the cluster in
-    stage=$(mktemp -d "$(dirname "$PGDATA")/pgdata-init.XXXX"); chown "$PGUSER" "$stage"
+    stage=$(mktemp -d "$(dirname "$PGDATA")/pgdata-init.XXXX"); chown "$PG_OS_USER" "$stage"
     as_pg "$PGBIN/initdb -D $stage --locale=C.UTF-8 --encoding=UTF8 --data-checksums" >/dev/null
     cp -a "$stage/pg_wal/." "$PGWAL/"; rm -rf "$stage/pg_wal"; cp -a "$stage/." "$PGDATA/"; rm -rf "$stage"
     [ "$PGWAL" = "$PGDATA/pg_wal" ] || { rm -rf "$PGDATA/pg_wal"; ln -s "$PGWAL" "$PGDATA/pg_wal"; }
-    chown -R "$PGUSER:$PGUSER" "$PGDATA" "$PGWAL" "$PGTEMP"; say "cluster" "initialised in $PGDATA, WAL in $PGWAL"
+    chown -R "$PG_OS_USER:$PG_OS_USER" "$PGDATA" "$PGWAL" "$PGTEMP"; say "cluster" "initialised in $PGDATA, WAL in $PGWAL"
   else say "cluster" "$(cat "$PGDATA/PG_VERSION") in $PGDATA"; fi
-  chown "$PGUSER:$PGUSER" "$PGWAL" "$PGTEMP"; chmod 700 "$PGWAL" "$PGTEMP"
+  chown "$PG_OS_USER:$PG_OS_USER" "$PGWAL" "$PGTEMP"; chmod 700 "$PGWAL" "$PGTEMP"
   cat > "/etc/systemd/system/$SERVICE.service" <<EOF
 [Unit]
 Description=PostgreSQL on $PGDATA
@@ -352,8 +352,8 @@ RequiresMountsFor=$PGDATA $PGWAL $PGTEMP
 
 [Service]
 Type=exec
-User=$PGUSER
-Group=$PGUSER
+User=$PG_OS_USER
+Group=$PG_OS_USER
 Environment=PGDATA=$PGDATA
 ExecStart=$PGBIN/postgres -D $PGDATA
 ExecReload=/bin/kill -HUP \$MAINPID
@@ -433,8 +433,8 @@ settings()( part settings
     need=$(q "SHOW shared_memory_size_in_huge_pages")
     free=$(awk '/^HugePages_Free:/{free=$2} /^HugePages_Rsvd:/{reserved=$2} END{print free-reserved}' /proc/meminfo)
     group=$(sysctl -n vm.hugetlb_shm_group)
-    id -G "$PGUSER" | tr ' ' '\n' | grep -qx "$group" || {
-      echo "Huge page access is not configured for $PGUSER (vm.hugetlb_shm_group=$group); run setup kernel settings" >&2; exit 1;
+    id -G "$PG_OS_USER" | tr ' ' '\n' | grep -qx "$group" || {
+      echo "Huge page access is not configured for $PG_OS_USER (vm.hugetlb_shm_group=$group); run setup kernel settings" >&2; exit 1;
     }
     [ "$need" -gt 0 ] && [ "$free" -ge "$need" ] || {
       echo "Huge pages unavailable: PostgreSQL needs $need, unreserved free pages $free; no restart performed" >&2; exit 1;
@@ -468,11 +468,11 @@ access(){ part access
   for u in $(operators); do h=$(getent passwd "$u" | cut -d: -f6); [ -d "$h" ] || continue
     { [ ! -f "$h/.pgpass" ] || grep -v ":$LAPLACE_ROLE:" "$h/.pgpass" || true; cat "$canon"; } > "$h/.pgpass.setup"; mv -f "$h/.pgpass.setup" "$h/.pgpass"; chown "$u" "$h/.pgpass"; chmod 600 "$h/.pgpass"; done
   unset pw; say "~/.pgpass" "$(operators | tr '\n' ' ')"
-  say "role $PGUSER" 'existing administrator credential retained; setup does not assign a default password'
+  say "role $PG_OS_USER" 'existing administrator credential retained; setup does not assign a default password'
   printf '%s' "$HBA" > "$PGDATA/pg_hba.conf.setup"; ident > "$PGDATA/pg_ident.conf.setup"
   cmp -s "$PGDATA/pg_hba.conf.setup" "$PGDATA/pg_hba.conf" || { cp -p "$PGDATA/pg_hba.conf" "$PGDATA/pg_hba.conf.before" 2>/dev/null || true; mv "$PGDATA/pg_hba.conf.setup" "$PGDATA/pg_hba.conf"; say "pg_hba.conf" "written"; }
   cmp -s "$PGDATA/pg_ident.conf.setup" "$PGDATA/pg_ident.conf" || { mv "$PGDATA/pg_ident.conf.setup" "$PGDATA/pg_ident.conf"; say "pg_ident.conf" "written"; }
-  rm -f "$PGDATA/pg_hba.conf.setup" "$PGDATA/pg_ident.conf.setup"; chown "$PGUSER:$PGUSER" "$PGDATA/pg_hba.conf" "$PGDATA/pg_ident.conf"
+  rm -f "$PGDATA/pg_hba.conf.setup" "$PGDATA/pg_ident.conf.setup"; chown "$PG_OS_USER:$PG_OS_USER" "$PGDATA/pg_hba.conf" "$PGDATA/pg_ident.conf"
   q "SELECT pg_reload_conf()" >/dev/null
   if command -v ufw >/dev/null && ufw status | grep -q "^Status: active"; then ufw status | grep -q "5432/tcp.*$LAPLACE_LAN" || { ufw allow from "$LAPLACE_LAN" to any port 5432 proto tcp >/dev/null; say "ufw" "5432/tcp from $LAPLACE_LAN"; }; fi
   q "SELECT '  '||rpad(type, 10)||rpad(array_to_string(user_name, ','), 10)||rpad(coalesce(address, 'socket'), 18)||auth_method||coalesce('   '||error, '') FROM pg_hba_file_rules ORDER BY rule_number"
@@ -505,9 +505,9 @@ appdb_cluster(){
     return 1
   }
   local actual
-  actual=$(runuser -u "$PGUSER" -- "$PGBIN/psql" -X -w -h "$socket" -p "$port" -d postgres -At -v ON_ERROR_STOP=1 -c 'SHOW data_directory')
+  actual=$(runuser -u "$PG_OS_USER" -- "$PGBIN/psql" -X -w -h "$socket" -p "$port" -d postgres -At -v ON_ERROR_STOP=1 -c 'SHOW data_directory')
   [[ "$(readlink -f "$actual")" == "$(readlink -f "$PGDATA")" ]] || { echo 'Connected PostgreSQL data directory differs from the declaration' >&2; return 1; }
-  runuser -u "$PGUSER" -- "$PGBIN/psql" -X -w -h "$socket" -p "$port" -d postgres -v ON_ERROR_STOP=1 -v name="$name" -v owner="$LAPLACE_ROLE" <<'SQL'
+  runuser -u "$PG_OS_USER" -- "$PGBIN/psql" -X -w -h "$socket" -p "$port" -d postgres -v ON_ERROR_STOP=1 -v name="$name" -v owner="$LAPLACE_ROLE" <<'SQL'
 SELECT format('CREATE DATABASE %I OWNER %I', :'name', :'owner')
 WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'name')
 \gexec
@@ -545,14 +545,14 @@ backup(){ part backup
   local dbs=${LAPLACE_BACKUP_DATABASES:-}; [ -n "$dbs" ] || { say "backup" "none declared (LAPLACE_BACKUP_DATABASES): skipped"; return 0; }
   local target=${LAPLACE_BACKUP_TARGET:-}; [ -n "$target" ] || { say "backup" "no landing declared (LAPLACE_BACKUP_TARGET): skipped"; return 0; }
   local pgbin=${LAPLACE_BACKUP_PGBIN:-$LAPLACE_PG_DIR/bin} port=${LAPLACE_BACKUP_PGPORT:-5432} keep=${LAPLACE_BACKUP_KEEP_DAYS:-30} dir=/var/backups/laplace
-  install -d -m 750 -o "$PGUSER" -g "$PGUSER" "$dir"
+  install -d -m 750 -o "$PG_OS_USER" -g "$PG_OS_USER" "$dir"
   install -d -m 755 /etc/laplace
   [ -s /etc/laplace/backup.key ] || { ssh-keygen -q -t ed25519 -N '' -C "laplace-backup@$(hostname)" -f /etc/laplace/backup.key; mv -f /etc/laplace/backup.key.pub /etc/laplace/backup.pub; say "key" "made: declare /etc/laplace/backup.pub in backup/landing.keys"; }
   [ -s /etc/laplace/backup.pub ] || mv -f /etc/laplace/backup.key.pub /etc/laplace/backup.pub 2>/dev/null || true
-  chown "$PGUSER" /etc/laplace/backup.key /etc/laplace/backup.pub; chmod 600 /etc/laplace/backup.key; chmod 644 /etc/laplace/backup.pub
+  chown "$PG_OS_USER" /etc/laplace/backup.key /etc/laplace/backup.pub; chmod 600 /etc/laplace/backup.key; chmod 644 /etc/laplace/backup.pub
   cat > /usr/local/sbin/laplace-backup <<EOS
 #!/bin/bash
-# Laplace (setup.sh backup): dump, prove, ship. Declared, not hand-made. Runs as $PGUSER.
+# Laplace (setup.sh backup): dump, prove, ship. Declared, not hand-made. Runs as $PG_OS_USER.
 set -euo pipefail
 dir=$dir; pgbin=$pgbin; port=$port; keep=$keep; target=$target; host=\$(hostname); stamp=\$(date -u +%Y%m%dT%H%M%SZ); rc=0
 for db in $dbs; do
@@ -568,7 +568,7 @@ find "\$dir" -name '*.dump*' -mtime +"\$keep" -delete
 exit \$rc
 EOS
   chmod 755 /usr/local/sbin/laplace-backup
-  printf '[Unit]\nDescription=Laplace: dump, prove and ship the databases %s\n[Service]\nType=oneshot\nUser=%s\nExecStart=/usr/local/sbin/laplace-backup\n' "$dbs" "$PGUSER" > /etc/systemd/system/laplace-backup.service
+  printf '[Unit]\nDescription=Laplace: dump, prove and ship the databases %s\n[Service]\nType=oneshot\nUser=%s\nExecStart=/usr/local/sbin/laplace-backup\n' "$dbs" "$PG_OS_USER" > /etc/systemd/system/laplace-backup.service
   printf '[Unit]\nDescription=Laplace: nightly backup\n[Timer]\nOnCalendar=*-*-* 03:30:00\nRandomizedDelaySec=10min\nPersistent=true\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/laplace-backup.timer
   systemctl daemon-reload; systemctl enable -q --now laplace-backup.timer
   say "backup" "$dbs nightly at 03:30 UTC to $target, $keep days kept under $dir; $(systemctl is-active laplace-backup.timer)"

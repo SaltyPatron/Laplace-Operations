@@ -23,6 +23,20 @@ def _load_salty_machine_env():
 
 
 def resolve(path, process, explicit=False):
+    # On Linux the old machine-file key named the account used for runuser
+    # and chown. Never derive that identity from an inherited database login.
+    if os.name != 'posix':
+        return _read(path, process, explicit)
+    process = dict(process)
+    process.pop('LAPLACE_PGUSER', None)
+    values = _read(path, process, explicit)
+    previous = values.pop('LAPLACE_PGUSER', None)
+    if previous and not process.get('LAPLACE_PG_SERVICE_ACCOUNT'):
+        values.setdefault('LAPLACE_PG_SERVICE_ACCOUNT', previous)
+    return values
+
+
+def _read(path, process, explicit):
     salty = _load_salty_machine_env()
     if salty is not None:
         try:

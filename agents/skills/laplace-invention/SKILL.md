@@ -7,7 +7,7 @@ metadata:
 
 # Laplace — Deep Reference
 
-Use `Laplace-Operations/agents/AGENTS.md` for the design sources and dependency order. Follow `Laplace-Wiki/README.md` to the relevant decisions, sequence, contracts and operations. Compare them with the actual call path, deployed version and observed results. This reference cannot certify an implementation or its own accuracy.
+Use the current task, inventor decisions and `Laplace-Operations/agents/AGENTS.md` for requirements and dependency order. Check the owning code, data, selected release and observed results. Wiki references below are historical and relative to `E:\Repositories\Laplace_Archive` on HART-DESKTOP. Startup and verification can proceed without the archive.
 
 ## 1. Exact Byte & Bit Layouts (`Laplace-Native`)
 

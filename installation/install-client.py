@@ -6,31 +6,40 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 
-def linux_launcher(configuration):
-    # This stable bootstrap pins the code and binaries from one release. It
-    # contains no copied client implementation that can drift after deployment.
-    return '''#!/usr/bin/env python3
-import fcntl,json,os,pathlib,runpy,sys
-configuration=pathlib.Path(CONFIGURATION)
-profile=json.loads(configuration.read_text())
-host=json.loads(pathlib.Path(profile['installation']).read_text())
-prefix=pathlib.Path(host['prefix']).resolve(strict=True)
-release=pathlib.Path(host['release']).resolve(strict=True) if host.get('release') else (prefix/'current').resolve(strict=True)
-if not release.is_relative_to(prefix):
-    raise SystemExit('Selected client release is outside its installation')
-program=release/'libexec/laplace-client.py'
-if not program.is_file():
-    raise SystemExit('Selected release lacks its client controller; deploy a current modular package')
-lease=(release/'.runtime-lease').open('rb')
-fcntl.flock(lease,fcntl.LOCK_SH)
-os.set_inheritable(lease.fileno(),True)
-client=runpy.run_path(str(program))
-client['run_client'](configuration,release)
-'''.replace('CONFIGURATION', repr(str(configuration)), 1)
+def owns_launcher(command, configuration):
+    with command.open('rb') as stream:
+        header = stream.read(4096).decode('utf-8', errors='replace')
+    return (header.startswith(('@echo off', '#!/bin/sh')) and 'LAPLACE_CONFIG=' in header
+            and str(configuration) in header and 'lpm' in header)
+
+
+def launcher(configuration, programs, threads, name):
+    """Only select the executable and client file. Native code reads all settings."""
+    if not threads.isdecimal() or int(threads) < 1:
+        raise ValueError('Invalid installed thread count')
+    if os.name == 'nt':
+        def quoted(path):
+            return str(path).replace('%', '%%')
+        lines = ['@echo off', 'setlocal DisableDelayedExpansion', 'rem Laplace modular client',
+                 f'if not defined LAPLACE_CONFIG set "LAPLACE_CONFIG={quoted(configuration)}"',
+                 f'set "OMP_NUM_THREADS={threads}"', 'set "MKL_NUM_THREADS=1"']
+        if name == 'laplace' and 'lpm' in programs:
+            lines.append('if "%~1"=="mcp" goto mcp')
+        lines.extend([f'"{quoted(programs[name])}" %*', 'exit /b %errorlevel%'])
+        if name == 'laplace' and 'lpm' in programs:
+            lines.extend([':mcp', f'"{quoted(programs["lpm"])}" %*', 'exit /b %errorlevel%'])
+        return '\n'.join(lines) + '\n'
+    from shlex import quote
+    lines = ['#!/bin/sh', 'set -eu',
+             'if [ -z "${LAPLACE_CONFIG:-}" ]; then export LAPLACE_CONFIG=' + quote(str(configuration)) + '; fi',
+             f'export OMP_NUM_THREADS={threads} MKL_NUM_THREADS=1']
+    if name == 'laplace' and 'lpm' in programs:
+        lines.append('if [ "${1:-}" = mcp ]; then exec ' + quote(str(programs['lpm'])) + ' "$@"; fi')
+    lines.append('exec ' + quote(str(programs[name])) + ' "$@"')
+    return '\n'.join(lines) + '\n'
 
 
 def main():
@@ -67,46 +76,38 @@ def main():
                                      prefix='.client-', suffix='.json', delete=False) as stream:
         candidate = Path(stream.name)
         stream.write(json.dumps(profile, indent=2) + '\n')
-    pending = None
+    pending = {}
     try:
-        executable, environment, description = client.selected(candidate)
-        # Native composition and selected-database readback precede command replacement.
-        client.verify_engine(executable, client.process_environment(environment),
-                             configure_database=args.configure_database, database_host=description['database_host'])
-        mcp_verification = (client.verify_mcp(executable, client.process_environment(environment), database=description['database'])
-                            if 'Laplace-MCP' in description['revisions'] else {'status': 'not_packaged'})
+        programs, threads, mcp_verification = client.verify_native_client(
+            candidate, configure_database=args.configure_database)
         if args.configuration.exists() and json.loads(args.configuration.read_text()).get('schema') != profile['schema']:
             raise ValueError('Refusing to replace a configuration belonging to another application')
+        if os.name == 'nt' and args.command.suffix.lower() != '.cmd':
+            raise ValueError('The Windows installed command must end in .cmd')
         args.command.parent.mkdir(parents=True, exist_ok=True)
-        # The command is self-contained and selects the declared client profile.
-        program = source.read_text().replace("def main():\n", "def main():\n    os.environ.setdefault('LAPLACE_CLIENT_CONFIG', " + repr(str(args.configuration)) + ")\n", 1)
-        with tempfile.NamedTemporaryFile(mode='w', dir=args.command.parent,
-                                         prefix='.laplace-', delete=False) as stream:
-            pending = Path(stream.name)
-            if os.name == 'nt':
-                if args.command.suffix.lower() != '.cmd':
-                    raise ValueError('The Windows installed command must end in .cmd')
-                # Persist the Python launcher alongside its script, using the
-                # installed interpreter rather than a source/build environment.
-                program_path = args.command.with_suffix('.py')
-                with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=args.command.parent,
-                                                 prefix='.laplace-program-', delete=False) as program_stream:
-                    program_stream.write(program)
-                    program_pending = Path(program_stream.name)
-                try:
-                    os.replace(program_pending, program_path)
-                finally:
-                    program_pending.unlink(missing_ok=True)
-                stream.write('@"' + sys.executable.replace('%', '%%') + '" -I "%~dp0' + program_path.name + '" %*\n')
-            else:
-                stream.write(linux_launcher(args.configuration))
-        pending.chmod(0o755)
+        if os.name != 'nt':
+            # Follow the deployment pointer on each invocation. The package's
+            # lease launcher resolves it once before starting the executable.
+            host = json.loads(args.installation.read_text())
+            root = Path(host['release']) if host.get('release') else Path(host['prefix']) / 'current'
+            programs = {name: root / 'bin' / name for name in programs}
+        for name in programs:
+            command = args.command if name == 'laplace' else args.command.with_name('lpm' + args.command.suffix)
+            if name == 'lpm' and (command.is_symlink() or
+                                  (command.exists() and not owns_launcher(command, args.configuration))):
+                raise ValueError('Refusing to replace an unrelated MCP command: ' + str(command))
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=command.parent,
+                                             prefix='.laplace-', delete=False) as stream:
+                pending[command] = Path(stream.name)
+                stream.write(launcher(args.configuration, programs, threads, name))
+            pending[command].chmod(0o755)
         os.replace(candidate, args.configuration)
-        os.replace(pending, args.command)
+        for command, temp in pending.items():
+            os.replace(temp, command)
     finally:
         candidate.unlink(missing_ok=True)
-        if pending is not None:
-            pending.unlink(missing_ok=True)
+        for temp in pending.values():
+            temp.unlink(missing_ok=True)
     print('Installed modular command: ' + str(args.command))
     print('Installed MCP acceptance: ' + json.dumps(mcp_verification))
     subprocess.run([str(args.command), '--where'], check=True, timeout=10)

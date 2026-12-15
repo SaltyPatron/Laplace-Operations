@@ -34,6 +34,31 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def verified_release(selected, release, engine, artifacts):
+    """Verify both the lease entry point and the native executable that answered."""
+    manifest = read_json(release / "package.json")
+    revisions = manifest.get("revisions")
+    if manifest.get("schema") != "laplace.modular-package/v1" or not revisions:
+        raise ValueError("Missing installed package metadata")
+    if "revisions" in selected and selected["revisions"] != revisions:
+        raise ValueError("Installed release metadata disagrees with the operator client")
+    identity = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+    if release.name != identity:
+        raise ValueError("Package identity differs from selected release")
+    actual = Path(selected["executable"])
+    if actual not in (engine, release / "libexec" / engine.name):
+        raise ValueError("Installed client did not execute the selected engine")
+    if "resolved" in selected:
+        for key, path in artifacts.items():
+            if Path(selected["resolved"][key]).resolve(strict=True) != path.resolve(strict=True):
+                raise ValueError(f"Operator and package select different {key} files")
+    for path in dict.fromkeys([engine, actual, *artifacts.values(), release / "share/firmware/program.firmware"]):
+        if (not path.resolve(strict=True).is_relative_to(release) or
+                manifest["files"].get(path.relative_to(release).as_posix()) != sha256(path)):
+            raise ValueError(f"Installed artifact differs from package: {path.name}")
+    return revisions
+
+
 def desktop():
     config = read_json(INSTALL / "hart-desktop-operator.json")
     target, = (t for t in config["targets"] if t.get("authentication") == "sspi")
@@ -41,9 +66,16 @@ def desktop():
     selected = json.loads(run([str(launcher), "--where"]))
     if selected["database_host"].lower() != target["host"].lower() or selected["database_role"] != config["role"]:
         raise ValueError("Installed client does not select the declared Windows database and role")
-    manifest = read_json(Path(selected["installation"]))
-    return dict(host=target["host"], engine=Path(selected["executable"]), revisions=selected["revisions"],
-                artifacts={k: Path(manifest[k]) for k in ("tier0", "flags", "highway")},
+    installation = read_json(Path(selected["installation"]))
+    release = Path(installation["release"]).resolve(strict=True)
+    if (release != Path(selected["release"]).resolve(strict=True) or
+            release.parent != (Path(installation["prefix"]) / "releases").resolve(strict=True) or
+            selected["database"] != installation["database"] or int(target["port"]) != int(installation["port"])):
+        raise ValueError("Installed client and desktop deployment disagree")
+    engine = release / "bin/laplace.exe"
+    artifacts = {k: Path(installation[k]) for k in ("tier0", "flags", "highway")}
+    revisions = verified_release(selected, release, engine, artifacts)
+    return dict(host=target["host"], engine=engine, revisions=revisions, artifacts=artifacts,
                 psql=Path(target["prefix"]) / "bin/psql.exe", db=selected["database"],
                 address=target["host"], port=target["port"], role=config["role"],
                 connection={"PGSSLMODE": "verify-full", "PGREQUIREAUTH": "sspi",
@@ -65,23 +97,18 @@ def modular_client(db):
     release = Path(selected["release"]).resolve(strict=True)
     engine = release / "bin/laplace"
     if (release != current or not release.is_relative_to(Path(db["prefix"]).resolve()) or
-            selected["installation"] != db["installed_config"] or Path(selected["executable"]) != engine or
+            selected["installation"] != db["installed_config"] or
             selected["database"] != db["database"] or selected["database_host"] != db["socket"] or
             selected["database_role"] != user["role"]):
         raise ValueError("Installed client does not select the declared modular release, database and role")
     host = read_json(Path(selected["installation"]))
     if any(host[key] != db[key] for key in ("host", "prefix", "socket", "port", "database")):
         raise ValueError("Active installation disagrees with the declared staging target")
-    manifest = read_json(release / "package.json")
-    if manifest["schema"] != "laplace.modular-package/v1" or manifest["revisions"] != selected["revisions"]:
-        raise ValueError("Installed release metadata disagrees with the operator client")
     share = release / "share"
     artifacts = {"tier0": share / "prepared/tier0.bin", "flags": share / "prepared/tier0.flags",
                  "highway": share / "prepared/tier0.highway"}
-    for path in [engine, *artifacts.values(), share / "firmware/program.firmware"]:
-        if manifest["files"].get(path.relative_to(release).as_posix()) != sha256(path):
-            raise ValueError(f"Installed artifact differs from package: {path.name}")
-    return dict(engine=engine, share=share, artifacts=artifacts, revisions=manifest["revisions"],
+    revisions = verified_release(selected, release, engine, artifacts)
+    return dict(engine=engine, share=share, artifacts=artifacts, revisions=revisions,
                 data=selected["data"], models=selected["inputs"]["models"],
                 connection={"LD_LIBRARY_PATH": str(release / "lib")}, role=user["role"],
                 port=db["port"], release=release)

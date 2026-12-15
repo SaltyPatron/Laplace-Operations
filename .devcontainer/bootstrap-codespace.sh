@@ -17,7 +17,7 @@ LAPLACE_PG_DIR="${LAPLACE_PG_DIR:-/usr/local/pgsql}"
 LAPLACE_PGDATA="${LAPLACE_PGDATA:-/data/pgdata}"
 LAPLACE_PGWAL="${LAPLACE_PGWAL:-/data/pgwal}"
 LAPLACE_PGTEMP="${LAPLACE_PGTEMP:-/data/pgtemp}"
-LAPLACE_PGUSER="${LAPLACE_PGUSER:-postgres}"
+LAPLACE_PG_SERVICE_ACCOUNT="${LAPLACE_PG_SERVICE_ACCOUNT:-postgres}"
 LAPLACE_ROLE="${LAPLACE_ROLE:-laplace}"
 LAPLACE_GROUP="${LAPLACE_GROUP:-laplace-runner}"
 LAPLACE_GITHUB="${LAPLACE_GITHUB:-SaltyPatron}"
@@ -41,7 +41,7 @@ ensure_runtime_dirs() {
   sudo install -d -m 2775 -g "${LAPLACE_GROUP}" \
     "${LAPLACE_SRC}" "${LAPLACE_BUILD}" "${LAPLACE_WORK}" "${LAPLACE_DEPS}" \
     "${LAPLACE_DATA}" "${LAPLACE_MODELS}" /run/lock/laplace /opt/laplace
-  sudo install -d -o "${LAPLACE_PGUSER}" -g "${LAPLACE_PGUSER}" -m 0700 \
+  sudo install -d -o "${LAPLACE_PG_SERVICE_ACCOUNT}" -g "${LAPLACE_PG_SERVICE_ACCOUNT}" -m 0700 \
     "${LAPLACE_PGDATA}" "${LAPLACE_PGWAL}" "${LAPLACE_PGTEMP}"
 }
 
@@ -97,20 +97,20 @@ EOF
 init_pg_cluster() {
   if [[ ! -f "${LAPLACE_PGDATA}/PG_VERSION" ]]; then
     echo "=== Initializing PostgreSQL 18.6 cluster in ${LAPLACE_PGDATA}"
-    sudo -u "${LAPLACE_PGUSER}" "${PGBIN}/initdb" -D "${LAPLACE_PGDATA}" --locale=C.UTF-8 --encoding=UTF8 --data-checksums >/dev/null
-    cat <<EOF | sudo -u "${LAPLACE_PGUSER}" tee "${LAPLACE_PGDATA}/pg_ident.conf" >/dev/null
-laplace   ${LAPLACE_PGUSER}    ${LAPLACE_ROLE}
+    sudo -u "${LAPLACE_PG_SERVICE_ACCOUNT}" "${PGBIN}/initdb" -D "${LAPLACE_PGDATA}" --locale=C.UTF-8 --encoding=UTF8 --data-checksums >/dev/null
+    cat <<EOF | sudo -u "${LAPLACE_PG_SERVICE_ACCOUNT}" tee "${LAPLACE_PGDATA}/pg_ident.conf" >/dev/null
+laplace   ${LAPLACE_PG_SERVICE_ACCOUNT}    ${LAPLACE_ROLE}
 laplace   ${OPERATOR}         ${LAPLACE_ROLE}
 laplace   root                ${LAPLACE_ROLE}
 EOF
-    cat <<EOF | sudo -u "${LAPLACE_PGUSER}" tee "${LAPLACE_PGDATA}/pg_hba.conf" >/dev/null
-local   all   ${LAPLACE_PGUSER}                 peer
+    cat <<EOF | sudo -u "${LAPLACE_PG_SERVICE_ACCOUNT}" tee "${LAPLACE_PGDATA}/pg_hba.conf" >/dev/null
+local   all   ${LAPLACE_PG_SERVICE_ACCOUNT}                 peer
 local   all   ${LAPLACE_ROLE}                   peer map=laplace
 local   all   all                               trust
 host    all   all               127.0.0.1/32    trust
 host    all   all               ::1/128         trust
 EOF
-    cat <<EOF | sudo -u "${LAPLACE_PGUSER}" tee -a "${LAPLACE_PGDATA}/postgresql.conf" >/dev/null
+    cat <<EOF | sudo -u "${LAPLACE_PG_SERVICE_ACCOUNT}" tee -a "${LAPLACE_PGDATA}/postgresql.conf" >/dev/null
 unix_socket_directories = '/tmp'
 listen_addresses = 'localhost'
 port = 5432
@@ -130,11 +130,11 @@ start_pg_cluster() {
     return 0
   fi
   init_pg_cluster
-  if ! sudo -u "${LAPLACE_PGUSER}" "${PGBIN}/pg_isready" -q -h /tmp; then
+  if ! sudo -u "${LAPLACE_PG_SERVICE_ACCOUNT}" "${PGBIN}/pg_isready" -q -h /tmp; then
     echo "=== Starting PostgreSQL 18.6 cluster (${LAPLACE_PGDATA})"
-    sudo -u "${LAPLACE_PGUSER}" "${PGBIN}/pg_ctl" -D "${LAPLACE_PGDATA}" -l "${LAPLACE_WORK}/postgresql.log" start
+    sudo -u "${LAPLACE_PG_SERVICE_ACCOUNT}" "${PGBIN}/pg_ctl" -D "${LAPLACE_PGDATA}" -l "${LAPLACE_WORK}/postgresql.log" start
   fi
-  sudo -u "${LAPLACE_PGUSER}" "${PGBIN}/psql" -X -h /tmp -d postgres -v ON_ERROR_STOP=1 <<SQL >/dev/null
+  sudo -u "${LAPLACE_PG_SERVICE_ACCOUNT}" "${PGBIN}/psql" -X -h /tmp -d postgres -v ON_ERROR_STOP=1 <<SQL >/dev/null
 DO \$\$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${LAPLACE_ROLE}') THEN
@@ -147,9 +147,9 @@ END
 \$\$;
 SQL
   for db in laplace laplace-mono laplace-app; do
-    exists=$(sudo -u "${LAPLACE_PGUSER}" "${PGBIN}/psql" -X -h /tmp -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname = '${db}'")
+    exists=$(sudo -u "${LAPLACE_PG_SERVICE_ACCOUNT}" "${PGBIN}/psql" -X -h /tmp -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname = '${db}'")
     if [[ "${exists}" != "1" ]]; then
-      sudo -u "${LAPLACE_PGUSER}" "${PGBIN}/createdb" -h /tmp -O "${LAPLACE_ROLE}" "${db}"
+      sudo -u "${LAPLACE_PG_SERVICE_ACCOUNT}" "${PGBIN}/createdb" -h /tmp -O "${LAPLACE_ROLE}" "${db}"
     fi
   done
   echo "=== PostgreSQL 18.6 ready on /tmp:5432 (databases: laplace, laplace-mono, laplace-app)"

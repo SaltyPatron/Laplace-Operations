@@ -54,7 +54,7 @@ case $PROFILE in substrate|app) ;; *) echo "tune-pg: LAPLACE_PG_PROFILE is subst
 PGDATA=${TUNE_PGDATA:-$LAPLACE_PGDATA}
 PGWAL=${PGWAL:-$LAPLACE_PGWAL}
 PGBIN=${PGBIN:-$LAPLACE_PG_DIR/bin}
-PGUSER=${PGUSER:-$LAPLACE_PGUSER}
+PG_OS_USER=$LAPLACE_PG_SERVICE_ACCOUNT
 SERVICE=${SERVICE:-$LAPLACE_PGSERVICE}
 TUNE_SOCKET=${TUNE_SOCKET:-/tmp}      # where root reaches the server as its own user (the application cluster: /var/run/postgresql)
 TUNE_CONN=${TUNE_CONN:-$(printf '%s' "$LAPLACE_CONNINFO" | sed 's/dbname=[^ ]*/dbname=postgres/')}
@@ -426,7 +426,7 @@ tune_psql() {
   chmod 644 "$f"
   printf '%s\n' "$1" >"$f"
   if [ "$(id -u)" = 0 ]; then
-    out=$(su "$PGUSER" -c "$PGBIN/psql -X -h $TUNE_SOCKET -p $TUNE_PORT -d postgres -v ON_ERROR_STOP=1 -At -F '|' -f $f" </dev/null) && rc=0 || rc=$?
+    out=$(su "$PG_OS_USER" -c "$PGBIN/psql -X -h $TUNE_SOCKET -p $TUNE_PORT -d postgres -v ON_ERROR_STOP=1 -At -F '|' -f $f" </dev/null) && rc=0 || rc=$?
   else
     out=$(psql -X "$TUNE_CONN" -v ON_ERROR_STOP=1 -At -F '|' -f "$f") && rc=0 || rc=$?
   fi

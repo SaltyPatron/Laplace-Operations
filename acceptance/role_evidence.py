@@ -477,6 +477,11 @@ def read_claims(query, cases, witnesses=None):
     for case in cases:
         b = case.get("binding")
         ids.update(binding_claims(b))
+        for step in case.get("trace", []):
+            a = step.get("inference")
+            if a and a.get("kind") == "class_activity":
+                ids.update(v for k,v in a.items() if k not in ("kind","subject","predicate","object"))
+                ids.add(case["occurrences"][a["predicate"]].get("role_claim"))
         if b and "answer_index" in b:
             for f in (b["premise"], b["query"]):
                 ids.update(arg["slot"] for arg in f["arguments"])
@@ -558,6 +563,80 @@ def verify_lexical(case, step, paths):
     return bool(interval and any(prompt[i:i+len(interval)] == interval for i in range(len(prompt))))
 
 
+def verify_activity(case, step, paths):
+    """Reconstruct the predicate intersection and both taxonomy edges from
+    the live scoped rows. A positive terminal alone cannot certify this."""
+    a = step["inference"]
+    if a.get("kind") != "class_activity":
+        return False
+
+    def parts(key):
+        row = paths[key]
+        if not row["ordered"]:
+            raise ValueError("Path does not compose")
+        return row["parts"]
+
+    def triple(key):
+        row = paths[key]
+        if not row["positive"] or not row["testimony"] or not row["matches"] or len(parts(key)) != 3:
+            raise ValueError("Missing directed testimony")
+        return parts(key)
+
+    def form(word, name):
+        if name not in a:
+            return word
+        left, _, right = triple(a[name])
+        if left != word or right == word:
+            raise ValueError("Wrong form direction")
+        return right
+
+    def sense(entry, key):
+        left, label, target = triple(entry)
+        word, language, concept = parts(key)
+        if target != key or left != word:
+            raise ValueError("Unrelated lexical edge")
+        return word, label, language, concept
+
+    try:
+        i, j, k = (a[field] for field in ("subject", "predicate", "object"))
+        occ = case["occurrences"]
+        if not 0 <= i < j < k < len(occ) or len({occ[v]["sentence"] for v in [i,j,k]}) != 1:
+            return False
+        subject = form(occ[i]["id"], "subject_form")
+        predicate = form(occ[j]["id"], "predicate_form")
+        role = occ[j]["role_claim"]
+        if not paths[role]["positive"] or not paths[role]["testimony"]:
+            return False
+        if parts(role) != [occ[j]["id"], occ[j]["role_id"]] or paths[role]["labels"][1] != "VERB":
+            return False
+        obj = form(occ[k]["id"], "object_form")
+        desc, _, text = triple(a["definition"])
+        owner, _, phrase = triple(a["activity"])
+        if owner != subject or phrase != a["phrase"] or text != a["description"]:
+            return False
+        if subject not in parts(text) or occ[k]["id"] not in parts(text):
+            return False
+        tokens = parts(phrase)
+        verb = form(tokens[0], "example_form")
+        group, member, pred = triple(a["membership"])
+        if pred != predicate or triple(a["example_membership"]) != [group, member, verb]:
+            return False
+        parent, rel, lang, genus = sense(a["subject_entry"], a["subject_sense"])
+        source, up, broad = triple(a["subtype"])
+        if (source, broad, parent) != (desc, genus, subject):
+            return False
+        word, obrel, oblang, specific = sense(a["object_entry"], a["object_sense"])
+        general, catrel, catlang, category = sense(a["category_entry"], a["category_sense"])
+        if (word, obrel, oblang) != (obj, rel, lang) or (general, catrel, catlang) != (tokens[-1], rel, lang):
+            return False
+        if triple(a["generalization"]) != [specific, up, category]:
+            return False
+        return (step["lexical_concept"] == desc and
+                sense(step["claim_id"], step["lexical_target_sense"]) == (step["id"], rel, lang, desc))
+    except (IndexError, KeyError, TypeError, ValueError):
+        return False
+
+
 def verify_steps(case, paths):
     for step in case.get("trace", []):
         if "attribution_input" in step and step["attribution_input"] != step.get("claim_id"):
@@ -566,7 +645,10 @@ def verify_steps(case, paths):
             if not verify_binding(case, step, paths):
                 return False
             continue
-        if any(k.startswith("lexical_") for k in step) and not verify_lexical(case, step, paths):
+        if "inference" in step:
+            if not verify_activity(case, step, paths):
+                return False
+        elif any(k.startswith("lexical_") for k in step) and not verify_lexical(case, step, paths):
             return False
         path = paths.get(step.get("claim_id"))
         if not path or not path["ordered"] or not path["witnesses"] or not path["matches"]:

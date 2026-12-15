@@ -5,7 +5,13 @@ Laplace is a complete reinvention of the generative pre-trained transformer — 
 > [!IMPORTANT]
 > Canonical source: `E:\Repositories\Laplace\Laplace-Operations\agents\` (edit there, then run `pwsh -File Laplace-Operations/agents/sync.ps1`). Deep byte-level layouts: skill `laplace-invention`.
 >
-> This file summarizes the design. Establish the requested behavior from the current task, inventor decisions and relevant Wiki sections. Check the implementation, data and installed revision independently. A specification, prior session or issue can describe work that has never run.
+> The core below is the working design. Load it once. Use the current request and explicit inventor corrections to resolve discrepancies. The archived Wiki is optional historical context.
+
+## Technical communication and follow-through
+
+- Answer the question directly. Address criticism by checking the disputed claim and explaining the decision and its consequences. Avoid speculation about the user's feelings or motives, unsolicited counseling, simulated emotion and scripted reassurance.
+- A request for direct language leaves the scope, technical depth and verification requirements intact. Continue authorized work through the original requested outcome. Acknowledgments, repeated requirements and promises do not resolve a defect.
+- If an action is blocked, identify the specific action and the constraint that applies. Distinguish an external restriction from a choice you made. Correct mistaken assumptions, continue independent work and report what remains unverified.
 
 ---
 
@@ -40,13 +46,14 @@ This section describes the intended system. Verify implementation and performanc
 
 Trace the requested operation from its inputs to its observable result across all affected repositories. Use P0–P5 to order its dependencies. Preserve the full objective when fixing a prerequisite. A failing dependency remains open until resolved. Continue independent work without building on a stand-in.
 
-- **Requirements and evidence.** Check `Laplace-Wiki/README.md`, the relevant sequence and reference pages, decided conflicts, and the owning code and tests. Preserve explicit corrections to the design. Distinguish intended behavior, observed behavior and unresolved discrepancies. Do not derive requirements from an existing workaround, generated summary or passing test.
+- **Continuity.** Resume at the unresolved operation. Reuse existing evidence while its relevant inputs still match. A source edit can invalidate a build without changing the installed client. A changed witness scope can invalidate an answer check without requiring a rebuild. Follow the affected dependencies and preserve outstanding work across context resets.
+- **Requirements and evidence.** Distinguish direct requests from agent summaries. A matching hash establishes file identity only. Derive expected results independently of existing workarounds, generated summaries and test predicates.
 - **Deployment and repair.** Trace setup, bootstrap, tuning, component selection, build, installation, promotion and readback where they affect the operation. Fix shared causes in their owning implementation and use the same repeatable path for CI and operators. A manual host change leaves the automation defect open. Check that unchanged inputs converge without redundant work and changed inputs invalidate dependent artifacts. Verify the selected host, database and revision.
 - **Lifecycle.** HART-DESKTOP is Windows development and can be dropped and recreated for a development rebuild. A complaint about repeated work does not prohibit recreation. Compare the cost and purpose of reuse, repair and rebuilding. Do not repeatedly forget and ingest unchanged witnesses to test unrelated changes. Keep repeatable investigations as tools or fixtures in the owning repository.
 - **Admission and use.** Separate a source declaration, a plan, running progress, an admitted witness, an attested relationship and the evidence actually used to answer. For roles and crosswalks, test changed participants, paraphrases, unsupported conclusions and dependent lineages. Preserve who supplied each mapping.
 
 - **P0 — Requirements, Governance & Truth Integrity:**
-  - Keep `AGENTS.md`, `SKILL.md`, generated ABI/SQL contracts, and `Laplace-Wiki` strictly truthful.
+  - Keep `AGENTS.md`, `SKILL.md` and generated ABI/SQL contracts consistent with the active repositories. Label design requirements and verified behavior separately.
   - **Never** label stubs, hardcoded shortcuts, or partial implementations as a "Verified Baseline."
 - **P1 — Data, Schema & Indexed Set-Probe Foundation (`Laplace-Native`, `Laplace-postgres`, `Laplace.Data`):**
   - Lock pure BLAKE3 identity, ROMs (`tier0.bin`, `tier0.flags`, `highway.bin`, `chess.bin`), the 4-table schema, Glicko-2 series consensus (`lp_attest_series`), and honest indexed SQL/C operators (`laplace_couple`, `laplace_pull`, `laplace_forward`, `laplace_salience`, `laplace_holders`, `laplace_realize`).
@@ -112,7 +119,7 @@ These are acceptance criteria. Check the actual implementation and end-to-end be
 ## 4. Repositories, 4-Table Schema, Hosts & Canonical Docs (`E:\Repositories\Laplace`)
 
 - **Build chain (`icx-release` into `$LAPLACE_BUILD/<repo>/icx-release`, `D:\Libraries\build\Laplace` on desktop):**
-  PostgreSQL 18 + PostGIS → `Laplace-Native` (`include/laplace/*.h`, `manifest/`, `Laplace.Native.Interop`) → `Laplace-postgres` (`sql/laplace.sql.in`, `laplace.reconcile.sql`) → `Laplace-Engine` (`laplace` CLI, `LaplaceEngine`, `recipes/`, `firmware/`) → `Laplace-MCP` (`lpm` + `Laplace::http`) & `Laplace` (`app/Laplace.slnx`, `db/schema/*.sql`, `web/`). Supporting: `Laplace-UCI`, `Laplace-Operations`, `Laplace-Prototype`, `Laplace-Wiki`. *(Never read/edit frozen `Laplace-Refactor`.)*
+  PostgreSQL 18 + PostGIS → `Laplace-Native` (`include/laplace/*.h`, `manifest/`, `Laplace.Native.Interop`) → `Laplace-postgres` (`sql/laplace.sql.in`, `laplace.reconcile.sql`) → `Laplace-Engine` (`laplace` CLI, `LaplaceEngine`, `recipes/`, `firmware/`) → `Laplace-MCP` (`lpm` + `Laplace::http`) & `Laplace` (`app/Laplace.slnx`, `db/schema/*.sql`, `web/`). Supporting repositories include `Laplace-UCI` and `Laplace-Operations`. *(Never read/edit frozen `Laplace-Refactor`.)*
 - **Four persistent substrate tables (`Laplace-postgres/sql/laplace.sql.in`):**
   - `entity(id blake3 PRIMARY KEY, coord geometry(PointZM), hilbert bigint, mask bigint)` — **strictly tier-free** (`16` hex range partitions `entity_0`..`entity_f`; `['2','5','5']` is one universal handle across IP octets, bytes, pixels, telemetry, and text)
   - `physicality(entity blake3, tier smallint, path geometry, mask bigint)` — `tier` exists **only** here (`9` tier partitions `physicality_t0`..`physicality_t8plus`), denoting structural shape/altitude in a concrete composition
@@ -134,9 +141,11 @@ pwsh Laplace-Operations/laplace.ps1 deploy -Target desktop
 pwsh Laplace-Operations/laplace.ps1 verify -Target desktop -Installed
 ```
 
-- **Truth order & canonical docs (`E:\Repositories\Laplace\Laplace-Wiki`, `W/`):**
+- **Current interfaces.** MCP tools are declared in `Laplace-MCP/native/api_mcp.c`. JSON-RPC discovery and dispatch are in `Laplace-MCP/native/http_shell.c`. The CLI and product can select different releases. In `Laplace-Engine/src/forward/`, `program.c` selects the emitted claim, `program_session.c` writes its receipt and `engine_abi.c` derives witness shares. The product consumes shares in `Laplace/app/Laplace.Endpoints.OpenAICompat/EndpointMappings.Inference.cs`. Check answer support, attribution and actual settlement independently.
+- **Delivery.** Compare `Laplace/.github/workflows/{laplace,verify}.yml`, `Laplace-Operations/.github/workflows/laplace.yml`, `Laplace-Operations/components.lock.tsv` and the selected host's installed release. A candidate run and a deployed run can use different clients even on one host.
+- **Historical references.** On HART-DESKTOP the Wiki is archived under `E:\Repositories\Laplace_Archive\Laplace-Wiki` (`W/`). These paths can help recover earlier design decisions. The active workspace and build do not require an archive checkout. Check the date, attribution and later corrections before relying on a passage.
   1. `W/Repositories/Laplace/docs/INVENTOR_RECORD.md` (verbatim inventor words), `INVENTION.md`, `INVENTIONS.md`, **Decided** items in `W/Sequence/Conflicts.md` + the ordered chapters in `W/Sequence/README.md`.
   2. `W/Architecture.md`, `W/Engineering/Boundaries.md`, `W/Engineering/Standards.md`.
   3. `W/Reference/{Formats,Types,Schema,SQL,Recipes,Ingest,Firmware,CLI,Checks}.md`.
   4. `W/Sequence/{Forward,Firmware,Pull,Models,Export,Code,Chess,Games,Envelope,Database}.md`.
-  5. For deployment, read `W/Operations/README.md` and `W/Sequence/Maintenance.md`. Compare `W/Repositories/Laplace/docs/guides/CI_OPERATOR_RUNBOOK.md` with `Laplace/.github/workflows/{laplace,verify}.yml` and `Laplace-Operations/.github/workflows/laplace.yml`. Treat historical plans and archived instructions as context only.
+  5. `W/Operations/README.md`, `W/Sequence/Maintenance.md` and `W/Repositories/Laplace/docs/guides/CI_OPERATOR_RUNBOOK.md`.

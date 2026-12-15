@@ -98,9 +98,60 @@ def selected(configuration, release=None):
         'work': str(work), 'data': str(data), 'inputs': inputs, 'revisions': package['revisions']}
 
 
-def verify_engine(executable, environment, *, configure_database=False, database_host=None):
-    if configure_database and (not database_host or database_host.lower() != socket.gethostname().lower()):
+def verify_native_client(configuration, *, configure_database=False):
+    """Check the native JSON selection against the host declaration before switching."""
+    executable, settings, expected = selected(configuration)
+    if configure_database:
+        require_local_database(expected['database_host'])
+    env = process_environment({key: settings[key] for key in
+                               ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'LAPLACE_DATABASE_AUTHENTICATION')
+                               if key in settings})
+    env['LAPLACE_CONFIG'] = str(configuration)
+    if os.name == 'nt':
+        env['PATH'] = str(Path(os.environ['SystemRoot']) / 'System32')
+    programs = {'laplace': executable}
+    if 'Laplace-MCP' in expected['revisions']:
+        programs['lpm'] = executable.with_name('lpm' + executable.suffix)
+    verify_selection(programs, env, settings, expected)
+    verify_engine(executable, env, configure_database=configure_database, database_host=expected['database_host'])
+    mcp = (verify_mcp(executable, env, database=expected['database']) if 'lpm' in programs
+           else {'status': 'not_packaged'})
+    return programs, settings['OMP_NUM_THREADS'], mcp
+
+
+def verify_selection(programs, env, settings, expected):
+    for name, program in programs.items():
+        probe = subprocess.run([str(program), '--where'], env=env, text=True, capture_output=True, timeout=15)
+        if probe.returncode:
+            raise ValueError(f'{name} rejected the selected installation: {probe.stderr.strip()}')
+        state = json.loads(probe.stdout)
+        if state['implementation'] != name:
+            raise ValueError(f'Wrong installed program for {name}')
+        for key in ('database_host', 'database', 'database_role'):
+            if state[key] != expected[key]:
+                raise ValueError(f'{name} selected another {key}')
+        for key in ('configuration', 'installation', 'release', 'work', 'data'):
+            if Path(state[key]).resolve() != Path(expected[key]).resolve():
+                raise ValueError(f'{name} selected another {key}')
+        for key, path in expected['inputs'].items():
+            if Path(state['inputs'][key]).resolve() != Path(path).resolve():
+                raise ValueError(f'{name} selected another {key} input')
+        for key in ('tier0', 'flags', 'highway', 'recipes', 'manifest', 'grammars', 'firmware', 'engine'):
+            if Path(state['resolved'][key]).resolve(strict=True) != Path(settings['LAPLACE_' + key.upper()]).resolve(strict=True):
+                raise ValueError(f'{name} selected another {key} resource')
+        chess = Path(settings['LAPLACE_TIER0']).with_suffix('.chess')
+        if Path(state['resolved']['chess']).resolve(strict=True) != chess.resolve(strict=True):
+            raise ValueError(f'{name} selected another chess resource')
+
+
+def require_local_database(database_host):
+    if not database_host or database_host.lower() != socket.gethostname().lower():
         raise ValueError('Only a host-local deployment can select server cache paths')
+
+
+def verify_engine(executable, environment, *, configure_database=False, database_host=None):
+    if configure_database:
+        require_local_database(database_host)
     operations = ([['deploy', '--configure-server-cache']] if configure_database else [])
     operations += [['text', 'Laplace'], ['status'], ['sources']]
     for operation in operations:

@@ -3,7 +3,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 export LAPLACE_PGDATA=/data/pgdata LAPLACE_PGWAL=/data/pgdata/pg_wal
-export LAPLACE_PG_DIR=/unused LAPLACE_PGUSER=postgres LAPLACE_PGSERVICE=pgdata
+export LAPLACE_PG_DIR=/unused LAPLACE_PG_SERVICE_ACCOUNT=postgres LAPLACE_PGSERVICE=pgdata
 export LAPLACE_CONNINFO='host=/tmp dbname=postgres'
 . "$here/tune-pg.sh"
 fixture=$(mktemp)

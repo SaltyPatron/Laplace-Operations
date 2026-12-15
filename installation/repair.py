@@ -219,7 +219,7 @@ def restore_landing(config):
     machine, backup = config['machine'], config['backup']
     archive, checksum = checked_archive(Path(backup['landing']), backup['source_database'])
     database = 'laplace_repair_' + uuid.uuid4().hex
-    common = ['runuser', '-u', machine['LAPLACE_PGUSER'], '--']
+    common = ['runuser', '-u', machine['LAPLACE_PG_SERVICE_ACCOUNT'], '--']
     pgbin = Path(machine['LAPLACE_PG_DIR']) / 'bin'
     connection = ['-h', backup['pgsocket'], '-p', machine['LAPLACE_PGPORT']]
 

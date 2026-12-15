@@ -1,4 +1,5 @@
 """Contract checks for read-only comparisons. Live checks use acceptance/corpus_effect.py."""
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -37,7 +38,8 @@ class CorpusEffect(unittest.TestCase):
 
     def test_active_modular_client(self):
         with TemporaryDirectory() as root:
-            release = Path(root).resolve() / "current"
+            current = Path(root).resolve() / "current"
+            release = current.parent / "candidate"
             db = dict(operator_client=dict(role="laplace", command="laplace"), prefix=str(release.parent),
                       installed_config=str(release.parent / "client.json"), host="hart-server",
                       database="laplace", port=5432, socket="/tmp")
@@ -52,6 +54,13 @@ class CorpusEffect(unittest.TestCase):
                 files[name] = installed_parity.sha256(path)
             manifest = dict(schema="laplace.modular-package/v1", revisions=revisions, files=files)
             (release / "package.json").write_text(json.dumps(manifest))
+            digest = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+            release = release.rename(release.with_name(digest))
+            if sys.platform == "win32":
+                import _winapi
+                _winapi.CreateJunction(str(release), str(current))
+            else:
+                current.symlink_to(release, target_is_directory=True)
             selected = dict(release=str(release), executable=str(release / "bin/laplace"),
                             installation=db["installed_config"], database_host="/tmp", database="laplace",
                             database_role="laplace", data="/vault/Data", inputs={"models": "/vault/models"},
@@ -61,6 +70,10 @@ class CorpusEffect(unittest.TestCase):
                 run.assert_called_once_with(["laplace", "--where"])
                 self.assertEqual(client["engine"], release / "bin/laplace")
                 self.assertEqual(client["revisions"], revisions)
+                native = dict(selected)
+                del native["revisions"]
+                run.return_value = json.dumps(native)
+                self.assertEqual(installed_parity.modular_client(db)["revisions"], revisions)
                 for change in (dict(database="other"), dict(executable="/opt/laplace/bin/laplace"),
                                dict(revisions={}), dict(database_role="other")):
                     run.return_value = json.dumps(dict(selected, **change))

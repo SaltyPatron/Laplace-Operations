@@ -116,11 +116,14 @@ class ClientInputs(unittest.TestCase):
                 return SimpleNamespace(returncode=0, stderr='', stdout='old database fingerprint')
             return SimpleNamespace(returncode=0, stderr='', stdout=AGREES)
         with patch.dict(sys.modules, {'client': client}), patch.dict(os.environ, {'SystemRoot': str(self.root)}), \
+             patch.object(client, 'verify_selection') as selection, \
              patch.object(client.subprocess, 'run', side_effect=engine):
             with self.assertRaisesRegex(ValueError, 'must match both Engine artifact fingerprints'):
                 package.verify_candidate(self.configuration)
             self.assertFalse(selected)
             package.verify_candidate(self.configuration, configure_database=True)
+            self.assertEqual(selection.call_args.args[1]['LAPLACE_CONFIG'], str(self.configuration))
+            self.assertNotIn('LAPLACE_TIER0', selection.call_args.args[1])
             self.assertTrue(selected)
 
     def test_windows_candidate_cannot_configure_a_remote_database(self):
@@ -138,46 +141,41 @@ class ClientInputs(unittest.TestCase):
                 package.verify_candidate(self.configuration, configure_database=True)
             execute.assert_not_called()
 
-    @unittest.skipIf(os.name == 'nt', 'POSIX release bootstrap and lifetime lease')
-    def test_installed_bootstrap_uses_the_packaged_client_and_pins_code_and_native_selection(self):
-        spec = importlib.util.spec_from_file_location('install_client', ROOT / 'installation/install-client.py')
-        installer = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(installer)
-        self.select()
-        installation = Path(self.profile['installation'])
-        host = json.loads(installation.read_text())
-        old = Path(host.pop('release'))
-        new = old.with_name('two')
-        current = Path(host['prefix']) / 'current'
-        current.symlink_to(old)
-        installation.write_text(json.dumps(host))
-        native = ('#!' + sys.executable + '\nimport fcntl,json,os,pathlib\n'
-                  'root=pathlib.Path(os.environ["LAPLACE_TIER0"]).parents[2]\n'
-                  'with (root/".runtime-lease").open() as lease:\n'
-                  '    try: fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB); held=False\n'
-                  '    except BlockingIOError: held=True\n'
-                  'print(json.dumps({"release":str(root),"lease_held":held}))\n')
-        for release in (old, new):
-            (release / 'bin').mkdir(exist_ok=True, parents=True)
-            (release / 'bin/laplace').write_text(native)
-            (release / 'bin/laplace').chmod(0o755)
-            (release / 'libexec').mkdir()
-            (release / '.runtime-lease').touch()
-            (release / 'package.json').write_text(json.dumps({'schema': 'laplace.modular-package/v1', 'revisions': {}}))
-            controller = (ROOT / 'installation/client.py').read_text()
-            if release == old:
-                controller += ('\nselected_run=run_client\ndef run_client(configuration,release=None):\n'
-                               '    current=Path(' + repr(str(current)) + ')\n'
-                               '    current.unlink(); current.symlink_to(' + repr(str(new)) + ')\n'
-                               '    selected_run(configuration,release)\n')
-            (release / 'libexec/laplace-client.py').write_text(controller)
-        bootstrap = self.root / 'laplace'
-        bootstrap.write_text(installer.linux_launcher(self.configuration))
-        for expected in (old, new):
-            result = subprocess.run([sys.executable, str(bootstrap), 'status'], capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            readback = json.loads(result.stdout)
-            self.assertEqual(readback, {'release': str(expected), 'lease_held': True})
+    @unittest.skipIf(os.name == 'nt', 'POSIX command dispatch')
+    def test_operator_launcher_follows_promotions_and_forwards_quoted_arguments(self):
+        current = self.root / 'current'
+        programs = {name: current / 'bin' / name for name in ('laplace', 'lpm')}
+        command = self.root / 'laplace'
+        command.write_text(installer.launcher(self.configuration, programs, '2', 'laplace'))
+        command.chmod(0o755)
+        # Exercise the generated shell directly, with no Python on PATH. The
+        # native package tests separately check held and released flock leases.
+        for version in ('first release', 'second release'):
+            release = self.root / version
+            (release / 'bin').mkdir(parents=True)
+            (release / 'bin/laplace').symlink_to('/usr/bin/printenv')
+            (release / 'bin/lpm').symlink_to('/usr/bin/echo')
+            current.unlink(missing_ok=True)
+            current.symlink_to(release)
+            env = {'PATH': '/nonexistent'}
+            output = subprocess.check_output([command, 'LAPLACE_CONFIG'], env=env, text=True)
+            self.assertEqual(output.strip(), str(self.configuration))
+            self.assertEqual(subprocess.check_output([command, 'mcp', 'King 犬', '$(false)'], env=env,
+                                                     text=True), 'mcp King 犬 $(false)\n')
+            override = str(self.root / 'alternate profile.json')
+            output = subprocess.check_output([command, 'LAPLACE_CONFIG'], env=dict(env, LAPLACE_CONFIG=override), text=True)
+            self.assertEqual(output.strip(), override)
+            (release / 'bin/laplace').unlink()
+            (release / 'bin/lpm').unlink()
+
+    def test_wrong_native_identity_is_rejected_before_a_database_change(self):
+        executable, env, expected = self.select()
+        observed = dict(expected, database_role='service')
+        result = SimpleNamespace(returncode=0, stdout=json.dumps(observed), stderr='')
+        with patch.object(client.subprocess, 'run', return_value=result) as execute:
+            with self.assertRaisesRegex(ValueError, 'another database_role'):
+                client.verify_native_client(self.configuration, configure_database=True)
+            self.assertEqual([call.args[0] for call in execute.call_args_list], [[str(executable), '--where']])
 
     def deployment(self):
         executable, environment, _ = self.select()

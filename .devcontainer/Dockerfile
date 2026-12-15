@@ -18,7 +18,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LAPLACE_PGDATA=/data/pgdata \
     LAPLACE_PGWAL=/data/pgwal \
     LAPLACE_PGTEMP=/data/pgtemp \
-    LAPLACE_PGUSER=postgres \
+    LAPLACE_PG_SERVICE_ACCOUNT=postgres \
     LAPLACE_ROLE=laplace \
     LAPLACE_GROUP=laplace-runner \
     LAPLACE_PG_GROUP=postgres-extensions \
@@ -70,14 +70,14 @@ RUN curl -fsSL https://packages.microsoft.com/config/ubuntu/22.04/packages-micro
 # 5. Users, groups, and Laplace directory layout
 RUN groupadd -r "${LAPLACE_GROUP}" \
     && groupadd -r "${LAPLACE_PG_GROUP}" \
-    && useradd -r -m -d "/var/lib/${LAPLACE_PGUSER}" -s /bin/bash "${LAPLACE_PGUSER}" \
+    && useradd -r -m -d "/var/lib/${LAPLACE_PG_SERVICE_ACCOUNT}" -s /bin/bash "${LAPLACE_PG_SERVICE_ACCOUNT}" \
     && useradd -m -d /home/vscode -s /bin/bash -G sudo,"${LAPLACE_GROUP}","${LAPLACE_PG_GROUP}" vscode \
     && echo "vscode ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/vscode \
     && chmod 0440 /etc/sudoers.d/vscode \
     && install -d -m 2775 -g "${LAPLACE_GROUP}" \
        "${LAPLACE_SRC}" "${LAPLACE_BUILD}" "${LAPLACE_WORK}" "${LAPLACE_DEPS}" \
        "${LAPLACE_DATA}" "${LAPLACE_MODELS}" /run/lock/laplace /opt/laplace \
-    && install -d -o "${LAPLACE_PGUSER}" -g "${LAPLACE_PGUSER}" -m 0700 \
+    && install -d -o "${LAPLACE_PG_SERVICE_ACCOUNT}" -g "${LAPLACE_PG_SERVICE_ACCOUNT}" -m 0700 \
        "${LAPLACE_PGDATA}" "${LAPLACE_PGWAL}" "${LAPLACE_PGTEMP}"
 
 # 6. ICU 78.3 (Unicode 17) + ld.so.conf registration for ICU and oneAPI runtime
@@ -161,7 +161,7 @@ LAPLACE_PG_DIR=/usr/local/pgsql
 LAPLACE_PGDATA=/data/pgdata
 LAPLACE_PGWAL=/data/pgwal
 LAPLACE_PGTEMP=/data/pgtemp
-LAPLACE_PGUSER=postgres
+LAPLACE_PG_SERVICE_ACCOUNT=postgres
 LAPLACE_ROLE=laplace
 LAPLACE_PGPORT=5432
 LAPLACE_CONNINFO="host=/tmp port=5432 user=laplace dbname=laplace"
