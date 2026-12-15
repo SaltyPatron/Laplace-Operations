@@ -306,6 +306,62 @@ function access {
     }
     PgSql "SELECT '  '||rpad(type, 10)||rpad(array_to_string(user_name, ','), 10)||rpad(coalesce(address, '-'), 18)||auth_method||coalesce('   '||error, '') FROM pg_hba_file_rules ORDER BY rule_number"
 }
+# IIS runtime convergence: when an IIS installation is declared on this host, verify its origin health and agent
+# scripts; if wedged in AspNetCoreModuleV2 0x800704e7 (e.g. after a Windows Hosting Bundle update), restart IIS and
+# run Install-IisRuntime.ps1 -Operation Repair so the pool and OpenBao Render script converge idempotently.
+function iis {
+    Part 'iis'
+    $iisInst = $env:LAPLACE_IIS_INSTALLATION
+    if (-not $iisInst -or -not (Test-Path -LiteralPath $iisInst -PathType Leaf)) {
+        Say 'IIS' 'no IIS installation declared on this machine'
+        return
+    }
+    if (-not (Elevated 'iis')) { return }
+    Attempt 'IIS runtime' {
+        $c = Get-Content -LiteralPath $iisInst -Raw | ConvertFrom-Json
+        $healthUrl = $c.origin.TrimEnd('/') + '/health'
+        $probeStatus = 0; $probeBody = ''; $healthy = $false
+        try {
+            $probe = Invoke-WebRequest -Uri $healthUrl -NoProxy -SkipHttpErrorCheck -TimeoutSec 5
+            $probeStatus = [int]$probe.StatusCode; $probeBody = [string]$probe.Content
+            if ($probeStatus -eq 200) {
+                $payload = $probeBody | ConvertFrom-Json -ErrorAction SilentlyContinue
+                if ($payload -and $payload.status -eq 'ok') { $healthy = $true }
+            }
+        } catch {}
+        $repoInstaller = Join-Path $Src 'Laplace\deploy\windows\Install-IisRuntime.ps1'
+        $agentInstaller = Join-Path $c.directory 'agent\Install-IisRuntime.ps1'
+        $scriptMatches = (Test-Path -LiteralPath $repoInstaller -PathType Leaf) -and (Test-Path -LiteralPath $agentInstaller -PathType Leaf) -and
+            ((Get-FileHash -LiteralPath $repoInstaller -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $agentInstaller -Algorithm SHA256).Hash)
+        if ($healthy -and $scriptMatches) {
+            Say "IIS ($($c.origin))" "healthy (pool $($c.pool), revision $($c.revision))"
+        } else {
+            if ($probeStatus -eq 503 -and $probeBody -match '0x800704e7') {
+                Say 'IIS' '0x800704e7 (ERROR_SHUTDOWN_IN_PROGRESS) detected; restarting W3SVC/WAS via iisreset /restart'
+                & "$env:windir\System32\iisreset.exe" /restart 2>&1 | Out-Null
+            }
+            if (-not (Test-Path -LiteralPath $repoInstaller -PathType Leaf)) { throw "Missing IIS runtime installer: $repoInstaller" }
+            & pwsh.exe -NoProfile -File $repoInstaller -Installation $iisInst -Operation Repair
+            if ($LASTEXITCODE -ne 0) { throw "Install-IisRuntime.ps1 -Operation Repair exited $LASTEXITCODE" }
+            Say "IIS ($($c.origin))" "repaired and verified (pool $($c.pool))"
+        }
+        $uciInst = Join-Path (Split-Path $c.directory -Parent) 'laplace-uci\agent\installation.json'
+        if (Test-Path -LiteralPath $uciInst -PathType Leaf) {
+            $u = Get-Content -LiteralPath $uciInst -Raw | ConvertFrom-Json
+            if ($u.pool) {
+                Add-Type -Path "$env:windir/System32/inetsrv/Microsoft.Web.Administration.dll"
+                $mgr = [Microsoft.Web.Administration.ServerManager]::new()
+                try {
+                    $upool = $mgr.ApplicationPools[$u.pool]
+                    if ($upool) {
+                        if ($upool.State -eq 'Stopped') { $null = $upool.Start(); Say "IIS ($($u.pool))" 'started' }
+                        else { Say "IIS ($($u.pool))" "$($upool.State)" }
+                    }
+                } finally { $mgr.Dispose() }
+            }
+        }
+    }
+}
 # What the machine is now: the server, where it listens, and both legs of the cross-OS check, each as the operator
 # with the operator's pgpass: this database from the network, and the database LAPLACE_CONNINFO names (hart-server's,
 # when it is set to it).

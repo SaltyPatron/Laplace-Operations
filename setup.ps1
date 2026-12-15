@@ -52,9 +52,9 @@ Laplace Windows Host Setup (setup.ps1)
 
 USAGE
   pwsh -File setup.ps1                  Prepare dev inputs (UCD, grammars, dependency manifest) and install 'laplace-ops' CLI on PATH
-  pwsh -File setup.ps1 all              Full elevated Windows host setup: volumes, packages, rights, deps, postgres, cluster, settings, access, report
+  pwsh -File setup.ps1 all              Full elevated Windows host setup: volumes, packages, rights, deps, postgres, cluster, settings, access, iis, report
   pwsh -File setup.ps1 <part...>        Run specific setup stages:
-                                          volumes | packages | rights | deps | postgres | cluster | settings | access | report
+                                          volumes | packages | rights | deps | postgres | cluster | settings | access | iis | report
                                           network | shares | services | firewall | backup | status
   pwsh -File setup.ps1 client           Package Laplace-Native + Laplace-Engine and install the modular 'laplace' CLI
   pwsh -File setup.ps1 clean            Clean unused local releases, packages and abandoned generated output
@@ -373,10 +373,10 @@ function deps([string[]]$Names, [switch]$SkipRuntimeClosure) {
         $pyExe = Get-Command python, python3, py -All -ErrorAction SilentlyContinue |
             Where-Object { $_.Source -notmatch 'WindowsApps' } | Select-Object -First 1 -ExpandProperty Source
         if ($pyExe) {
-            $planArgs = if ($pyExe -match '\\py\.exe$') { @('-3', $saltyDepsInstaller) } else { @($saltyDepsInstaller) }
+            [string[]]$planArgs = if ($pyExe -match '\\py\.exe$') { @('-3', $saltyDepsInstaller) } else { @($saltyDepsInstaller) }
             $planArgs += @('--manifest', (Join-Path $PSScriptRoot 'dependencies.tsv'), '--platform', 'windows', '--plan', '--format', 'json')
-            $null = & $pyExe @planArgs 2>&1
-            if ($LASTEXITCODE -ne 0) { throw "Salty-Suite deps-installer manifest validation failed for dependencies.tsv (exit $LASTEXITCODE)" }
+            $planOut = & $pyExe @planArgs 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "Salty-Suite deps-installer manifest validation failed for dependencies.tsv (exit $LASTEXITCODE): $($planOut -join ' ')" }
         }
     }
     $rows = @(Manifest)
@@ -648,7 +648,7 @@ function RuntimeClosure {
 $OpsRoot = $PSScriptRoot
 . "$PSScriptRoot/installation/setup-desktop.ps1"
 
-$known = 'all', 'drop', 'volumes', 'packages', 'rights', 'deps', 'postgres', 'repair-postgres', 'cluster', 'settings', 'access', 'report', 'network', 'shares', 'services', 'firewall', 'backup', 'status'
+$known = 'all', 'drop', 'volumes', 'packages', 'rights', 'deps', 'postgres', 'repair-postgres', 'cluster', 'settings', 'access', 'iis', 'report', 'network', 'shares', 'services', 'firewall', 'backup', 'status'
 foreach ($p in $Parts) { if ($known -notcontains $p) { "setup.ps1 [drop] [$(($known | Select-Object -Skip 1) -join '|') ...]"; Stop-Transcript | Out-Null; exit 2 } }
 # status: the desktop's own parts named with it (all three, when none is) report and change nothing
 $Status = $Parts -contains 'status'
@@ -660,7 +660,7 @@ if ($Status) {
 function postgres { & "$PSScriptRoot/installation/postgres-installation.ps1" }
 . "$PSScriptRoot/installation/storage.ps1"
 $storageOperation=if(-not $Status -and -not $ReadOnlyPgRepair -and @($Parts | Where-Object {$_ -ne 'report'}).Count){Enter-DesktopStorageOperation}else{$null}
-try { foreach ($p in $Parts) { if ($p -eq 'all') { Install-LaplaceOpsCommand; volumes; packages; rights; deps; postgres; cluster; settings; access; report } else { & $p } } }
+try { foreach ($p in $Parts) { if ($p -eq 'all') { Install-LaplaceOpsCommand; volumes; packages; rights; deps; postgres; cluster; settings; access; iis; report } else { & $p } } }
 catch { "=== $($_.InvocationInfo.ScriptName):$($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"; $failed.Add("setup.ps1 stopped: $($_.Exception.Message)") }
 finally { try{Exit-DesktopStorageOperation $storageOperation}catch{$failed.Add("cleanup: $($_.Exception.Message)")} }
 ''
