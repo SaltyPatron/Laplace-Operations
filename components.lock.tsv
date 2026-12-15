@@ -5,5 +5,5 @@ native	Laplace-Native	b066a5540b6cf0eae0df9b3b02333973566ce34a
 postgres	Laplace-postgres	3a8920a146635e51290f7201556bf70fd620beec
 engine	Laplace-Engine	9530874904f8535dfacb60c93b8b77206671b0be
 mcp	Laplace-MCP	e1910e9f9ea59be1f3df2250758532abf005fa92
-uci	Laplace-UCI	f3736107e9cb0177352505f18e4a9493377b288d
+uci	Laplace-UCI	66fe73e6b8e56b6c27e33a531d9ec99cf46f446b
 salty_suite	Salty-Suite	aaaa25c8b52eb990e6d0f1e32f53815d913660eb
