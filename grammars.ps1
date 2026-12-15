@@ -39,8 +39,8 @@ if ($EngineRoot) {
             $required += $specification.source
             continue
         }
-        # Text/layout and the current PGN provider are native Engine grammars.
-        if ($language -in 'text','layout','pgn' -or (Test-Path -LiteralPath (Join-Path $engine "recipes/formats/grammars/$language/grammar.js"))) { continue }
+        # Text/layout/media and the current PGN provider are native Engine grammars.
+        if ($language -in 'text','layout','pgn','audio','image' -or (Test-Path -LiteralPath (Join-Path $engine "recipes/formats/grammars/$language/grammar.js"))) { continue }
         $name = if ($grammarAliases.ContainsKey($language)) { $grammarAliases[$language] } else { 'tree-sitter-' + $language }
         $required += $name
     }

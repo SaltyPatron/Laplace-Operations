@@ -38,7 +38,14 @@ if(Test-Path -LiteralPath $artifactReceipt){
 if (-not (Test-Path -LiteralPath $api)) { throw 'Build this checkout first: ./laplace.ps1 build' }
 $web = Join-Path $SourcePath 'web/dist'
 if (-not (Test-Path -LiteralPath "$web/index.html")) { throw 'Build this checkout first: the web distribution is missing.' }
-if (-not (Test-Path -LiteralPath $env:LAPLACE_PERFCACHE_BIN)) { throw 'The configured native Tier-0 artifact is missing; run ./laplace.ps1 build.' }
+$tier0Artifact = if ($packaged -and (Test-Path -LiteralPath (Join-Path $artifacts.package 'share/laplace/tier0.bin'))) {
+    Join-Path $artifacts.package 'share/laplace/tier0.bin'
+} elseif ($env:LAPLACE_TIER0) {
+    $env:LAPLACE_TIER0
+} else {
+    $env:LAPLACE_PERFCACHE_BIN
+}
+if (-not $tier0Artifact -or -not (Test-Path -LiteralPath $tier0Artifact -PathType Leaf)) { throw 'The configured native Tier-0 artifact is missing; run ./laplace.ps1 build.' }
 $app = Split-Path $api
 if(-not $packaged){
     [void](New-Item -ItemType Directory -Path "$app/wwwroot" -Force)

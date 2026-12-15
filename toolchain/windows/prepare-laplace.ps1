@@ -11,9 +11,12 @@ $manifest = if ($env:LAPLACE_DEPENDENCY_MANIFEST) { $env:LAPLACE_DEPENDENCY_MANI
 [void](New-Item -ItemType Directory -Path (Split-Path $manifest) -Force)
 Copy-Item -LiteralPath "$operations/dependencies.tsv" -Destination $manifest -Force
 $grammarSource = Join-Path $env:LAPLACE_EXTERNAL 'tree-sitter-grammars'
-$grammarArguments = @('fetch','-Directory',$grammarSource,'-LaplaceRoot',$LaplaceRoot)
+$grammarArguments = @('fetch','-Directory',$grammarSource)
+if (Test-Path -LiteralPath (Join-Path $LaplaceRoot 'engine/core/grammars/CMakeLists.txt')) {
+    $grammarArguments += @('-LaplaceRoot',$LaplaceRoot)
+}
 $engine = Join-Path $env:LAPLACE_SRC 'Laplace-Engine'
-if (Test-Path -LiteralPath (Join-Path $engine 'src/recipe.c')) { $grammarArguments += @('-EngineRoot',$engine) }
+if (Test-Path -LiteralPath (Join-Path $engine 'grammar-sources.tsv')) { $grammarArguments += @('-EngineRoot',$engine) }
 & pwsh -NoProfile -File "$operations/grammars.ps1" @grammarArguments
 if ($LASTEXITCODE) { throw 'Grammar provisioning failed.' }
 if (Test-Path -LiteralPath (Join-Path $engine 'recipes/formats/grammars')) {
@@ -22,9 +25,12 @@ if (Test-Path -LiteralPath (Join-Path $engine 'recipes/formats/grammars')) {
 }
 $unicode = Get-Content -LiteralPath "$operations/toolchain/unicode.lock.json" -Raw | ConvertFrom-Json
 $ucdRoot = [IO.Path]::GetFullPath($env:LAPLACE_UCD_ROOT)
-$cmake = Get-Content -LiteralPath (Join-Path $LaplaceRoot 'engine/CMakeLists.txt') -Raw
-if ($cmake -notmatch ('set\(LAPLACE_UNICODE_VERSION\s+"' + [regex]::Escape($unicode.version) + '"')) {
-    throw 'Unicode lock does not match the selected Laplace source.'
+$legacyEngineCmake = Join-Path $LaplaceRoot 'engine/CMakeLists.txt'
+if (Test-Path -LiteralPath $legacyEngineCmake) {
+    $cmake = Get-Content -LiteralPath $legacyEngineCmake -Raw
+    if ($cmake -notmatch ('set\(LAPLACE_UNICODE_VERSION\s+"' + [regex]::Escape($unicode.version) + '"')) {
+        throw 'Unicode lock does not match the selected Laplace source.'
+    }
 }
 $verified = @()
 foreach ($file in $unicode.files) {

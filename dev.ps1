@@ -36,16 +36,21 @@ try {
         $result.cli_path=Join-Path $result.components.package 'cli/Laplace.Cli.exe'
         $result.cli_sha256=(Get-FileHash -LiteralPath $result.cli_path).Hash.ToLowerInvariant()
         $result.checks.component_build='passed'
+        $corePath=Join-Path $result.components.package 'laplace_engine_abi.dll'
     }else{
-        Run 'cmd.exe' @('/d','/c','scripts\win\build-engine.cmd','laplace_core','laplace_syzygy','laplace_dynamics','laplace_synthesis','laplace_t0_perfcache','laplace_highway_perfcache')
+        $componentsReceipt=Join-Path $env:LAPLACE_BUILD_ROOT 'desktop-native-test-artifacts.json'
+        Run 'pwsh' @('-NoProfile','-File',(Join-Path $SourcePath 'deploy/windows/Build-IisPackage.ps1'),'-ComponentSelection','native,api','-Receipt',$componentsReceipt)
+        $built=Get-Content -LiteralPath $componentsReceipt -Raw|ConvertFrom-Json
+        $nativeComp=@($built.components.components | Where-Object component -eq 'native' | Select-Object -First 1)
+        $engineBin=if($nativeComp -and $nativeComp.engine){Join-Path $nativeComp.engine 'bin'}else{$built.package}
         $result.checks.native_build='passed'
+        if($Operation -eq 'test'){
+            Run 'dotnet' @('test','app/Laplace.Core.Tests/Laplace.Core.Tests.csproj','-c','Release','-p:Platform=AnyCPU',"-p:LAPLACE_ENGINE_BUILD=$engineBin",'--nologo','--filter',
+                'FullyQualifiedName~TextDecomposerTests|FullyQualifiedName~TrailingNewlineRoundtripTests|FullyQualifiedName~TrajectoryTests|FullyQualifiedName~NativeInteropTests')
+            $result.checks.native_runtime = 'passed'
+        }
+        $corePath=Join-Path $engineBin 'laplace_engine_abi.dll'
     }
-    if($Operation -eq 'test'){
-    Run 'dotnet' @('test','app/Laplace.Core.Tests/Laplace.Core.Tests.csproj','-c','Release','-p:Platform=AnyCPU','--nologo','--filter',
-        'FullyQualifiedName~TextDecomposerTests|FullyQualifiedName~TrailingNewlineRoundtripTests|FullyQualifiedName~TrajectoryTests|FullyQualifiedName~NativeInteropTests')
-    $result.checks.native_runtime = 'passed'
-    }
-    $corePath=if($Operation -eq 'build'){Join-Path $result.components.package 'laplace_core.dll'}else{Join-Path $env:LAPLACE_ENGINE_BUILD 'core/laplace_core.dll'}
     $result.native_core_sha256 = (Get-FileHash -LiteralPath $corePath -Algorithm SHA256).Hash.ToLowerInvariant()
     $result.dirty_source = [bool]@(& git -C $SourcePath status --porcelain --untracked-files=no)
     $result.status = 'passed'

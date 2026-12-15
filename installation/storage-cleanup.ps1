@@ -148,15 +148,18 @@ function Invoke-DesktopStorageCleanup {
           [Parameter(Mandatory)]$Modular,[Parameter(Mandatory)]$Iis,
           [ValidateRange(0,10)][int]$Rollback=1,[object[]]$Processes,[string[]]$DatabaseReferences,[string[]]$BuildReferences)
     $locks = @()
-    $operation=Enter-DesktopStorageOperation $WorkRoot
     $plan = $null
     $removed = @()
-    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($WorkRoot)))
-    $freeBefore = $drive.AvailableFreeSpace
-    $drives=@(@($WorkRoot,$BuildRoot,$Modular.prefix,$Modular.artifacts,$Iis.directory) |
-        ForEach-Object { [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($_)) } | Select-Object -Unique |
-        ForEach-Object { @{drive=$_;free_bytes_before=([IO.DriveInfo]::new($_)).AvailableFreeSpace} })
+    $drive = $null
+    $freeBefore = 0
+    $drives = @()
+    $operation=Enter-DesktopStorageOperation $WorkRoot
     try {
+        $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($WorkRoot)))
+        $freeBefore = $drive.AvailableFreeSpace
+        $drives=@(@($WorkRoot,$BuildRoot,$Modular.prefix,$Modular.artifacts,$Iis.directory) |
+            ForEach-Object { [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($_)) } | Select-Object -Unique |
+            ForEach-Object { @{drive=$_;free_bytes_before=([IO.DriveInfo]::new($_)).AvailableFreeSpace} })
         # The existing publication/component locks prevent a candidate from
         # becoming installed while its retirement plan is being applied.
         $publicationLocks=@((Join-Path $Iis.directory 'web/.publication.lock'),(Join-Path $Modular.artifacts '.build.lock'))

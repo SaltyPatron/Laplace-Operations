@@ -26,11 +26,12 @@ if($Installed){
     . "$PSScriptRoot/installation/desktop-clients.ps1"
     . "$PSScriptRoot/installation/storage.ps1"
     $declared=Get-DesktopClientDeclaration
-    $operation=Enter-DesktopStorageOperation
-    $run=Join-Path $env:LAPLACE_WORK ('operations/modular-database-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ'))
-    $null=New-Item -ItemType Directory -Path $run
+    $run=$null
     $receipt=@{host=$declared.host;database=$declared.database;operation=$(if($Drop -eq 'drop'){'recreate'}else{'migrate'});completed=$false}
+    $operation=Enter-DesktopStorageOperation
     try{
+        $run=Join-Path $env:LAPLACE_WORK ('operations/modular-database-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ'))
+        $null=New-Item -ItemType Directory -Path $run
         if($Drop -and $Drop -ne 'drop'){throw 'The installed deployment accepts only an explicit drop or no drop.'}
         $profile=Read-StorageJson $declared.operator_client.configuration
         if(-not $profile -or [IO.Path]::GetFullPath($profile.installation) -ine [IO.Path]::GetFullPath($declared.installed_config)){throw 'The operator client does not select the declared modular installation.'}
@@ -44,8 +45,10 @@ if($Installed){
         if($LASTEXITCODE){throw "Installed database deployment exited $LASTEXITCODE. See $run/deploy.log"}
         $receipt.completed=$true
     }finally{
-        $receipt.finished_utc=[DateTime]::UtcNow.ToString('o');$receipt|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $run 'receipt.json')
-        Write-Host "Receipt: $run/receipt.json"
+        if($run -and (Test-Path -LiteralPath $run -PathType Container)){
+            $receipt.finished_utc=[DateTime]::UtcNow.ToString('o');$receipt|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $run 'receipt.json')
+            Write-Host "Receipt: $run/receipt.json"
+        }
         Exit-DesktopStorageOperation -Operation $operation
     }
     return
