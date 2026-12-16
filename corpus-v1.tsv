@@ -63,3 +63,7 @@ agent-transcripts	local	-	Private operator history
 workspace-code	local	-	Authorized repository snapshots and source history
 social-chemistry-101-validated	evaluation	-	Validation subset shares Social Chemistry lineage
 twic-validated	evaluation	-	Validation subset shares TWIC lineage
+openmath	mathematics	-	OpenMath content dictionaries with properties, uses and original documents
+latex-math	mathematics	-	Laplace notation bindings to OpenMath symbols
+alpoge-rh-2026	mathematics	-	November 20 Lean formalization, Lake project files and PDF note
+openai-erh-2026	mathematics	-	December 12 Lean formalization, challenge statements, project, LaTeX source and PDF preprint

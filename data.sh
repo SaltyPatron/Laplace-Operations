@@ -45,6 +45,24 @@ verify_input(){
 }
 fetch_row(){ local set=$1 kind=$2 origin=$3 into=$4 dest
   case $kind in
+    alpoge)
+            python3 "$here/corpora/alpoge.py" --root "$LAPLACE_DATA" || return 1
+            test -s "$LAPLACE_DATA/$set/$into/verification/SHA256SUMS.sources" || return 1
+            landed "$set" "$into" "$into-original-parts" ;;
+    erh)
+            python3 "$here/corpora/riemann.py" --root "$LAPLACE_DATA" || return 1
+            test -s "$LAPLACE_DATA/$set/$into/verification/sources.tsv" || return 1
+            landed "$set" "$into" ;;
+    openmath)
+            python3 "$here/corpora/openmath.py" "$LAPLACE_DATA/$set" --fetch --dictionaries-only || return 1
+            landed "$set" "$into" projection NOTICE.txt sources.json ;;
+    notation)
+            mkdir -p "$LAPLACE_DATA/$set"
+            dest="$LAPLACE_DATA/$set/$into"
+            if ! cmp -s "$here/$origin" "$dest"; then
+              cp "$here/$origin" "$dest.partial" && mv -f "$dest.partial" "$dest" || return 1
+            fi
+            landed "$set" "$into" ;;
     gutenberg)
             python3 "$here/acceptance/gutenberg.py" "$LAPLACE_DATA/$set/$into" --fetch "$origin" || return 1
             landed "$set" "$into" ;;
