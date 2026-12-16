@@ -51,7 +51,7 @@ python -m corpora.inspect_witness_paths "$env:LAPLACE_WORK/shared.psv"
 python -m corpora.inspect_witness_paths "$env:LAPLACE_WORK/shared.psv" --show $handle
 ```
 
-The first command follows all three sets of witness DAGs. Reuse its output for further inspections of that snapshot. The summary counts each shared ID once per scope and each physicality in its stored tier. Leaves have no physicality and are counted separately. In text, singleton collapse means a tier measures the resulting tree height. Verify what a path represents through the ordered children and its use in the source. The last command uses the installed MCP reader to check tiers, show the selected handles and their children, and return any direct testimony on those handles. An empty testimony list is normal for a structural occurrence.
+The first command follows all three sets of witness DAGs. Reuse its output for further inspections of that snapshot. The summary counts each shared ID once per scope and each physicality in its stored tier. Leaves have no physicality and are counted separately. In text, singleton collapse means a tier measures the resulting tree height. Verify what a path represents through the ordered children and its use in the source. The last command uses the installed MCP reader to check tiers, show the selected handles and their children, and return their projected series. A record can inherit support even when it has no direct attestation row. Check the exact claim and witness against attestation for a direct vote.
 
 For a disk round trip, supply the selected source ID and an unused destination outside the input tree. The native reader obtains both paths and bytes from the stored source. The check compares the closed output files with the input bytes and the manifest hashes, then records each comparison in a sidecar journal. It accepts inclusive `--first` and `--last` ranges for disjoint exports. A range is only evidence for its own files.
 
@@ -67,7 +67,7 @@ Run these checks from the Operations directory with `$env:PYTHONPATH = (Get-Loca
 
 Use `--entry MODULE` on `verify_imports.py` to follow the import placements verified against the original source headers. Repeat the flag to compare different roots. Imports outside the manifest terminate the walk. The report describes reachable files. It cannot identify the constants used in an elaborated proof.
 
-For example, after the December export, compare the challenge files to the implementations. The reader checks direct testimony, standing and ordered triples through the installed MCP. Keep all same-name candidates, including different signatures and different bodies. Name equality on its own does not establish the same reference.
+For example, after the December export, compare the challenge files to the implementations. The reader checks the projected series, standing and ordered triples through the installed MCP. Keep all same-name candidates, including different signatures and different bodies. Name equality on its own does not establish the same reference.
 
 ```powershell
 $work = $env:LAPLACE_WORK
@@ -120,3 +120,24 @@ python verify_math.py --host HART-DESKTOP --paper $paper --verify-published
 ```
 
 The last command checks that the expression and operation IDs match the corresponding manuscript and dictionary handles. It also checks that the manuscript witness does not claim the computed results.
+
+## Locating a reading and checking single-slot variations
+
+Keep one set of inputs per pair of editions. Use the same installed MCP and PostgreSQL target throughout. Set `$work` to the evidence folder, `$first` and `$second` to the two witness IDs and `$comparison` to the baseline witness array. Use the shared path export above. Save the five raw columns from `laplace_witness_overlap` as `counts.psv`. The formatted scope totals in `witness_overlap.sql` are a different projection.
+
+```powershell
+$db = @('-Xwq','-v','ON_ERROR_STOP=1','-h','HART-DESKTOP','-d','laplace')
+$pair = @('-v',"first=$first",'-v',"second=$second",'-v',"comparison=$comparison")
+"SELECT * FROM laplace_witness_overlap(ARRAY[:'first'::blake3],ARRAY[:'second'::blake3],:'comparison'::blake3[]);" | psql @db @pair -At -o "$work/counts.psv"
+psql @db @pair --csv -v 'slots={4,6}' -f corpora/implementation_slots.sql -o "$work/bodies.csv"
+python corpora/rank_implementations.py "$work/bodies.csv" "$work/ranked.json" --slots 4 6 --limit 25
+python corpora/check_intersections.py --host HART-DESKTOP --ranked "$work/ranked.json" --rows "$work/shared.psv" --counts "$work/counts.psv" --output "$work/checked.json"
+psql @db --csv -v "witness=$second" -f corpora/reading_index.sql -o "$work/index.csv"
+python corpora/locate_readings.py --report "$work/imports.json" --inventory "$work/openai-erh-2026.json" --export "$work/imports.psv" --index "$work/index.csv" --ranked "$work/ranked.json" --checked "$work/checked.json" --output "$work/placements.csv"
+```
+
+The last command uses the second edition's verified file inventory, import report and ordered placements. To locate the selected shared claims and bodies for the first edition, pass its corresponding files and omit `--index`. The locator checks the complete ordered inventory and reconciles the selected occurrence totals with source paths. A repeated formula within one record can have several tokens per game. Join readings on witness and claim. Group name and signature by declaration subject within the same file placement. Filter the index by role to suppress implementations. An implementation row contains its handle without the tactic text.
+
+Use the same slot order for extraction and ranking. The candidate key omits exactly one ordered child and retains the width and run vector. A key is a local grouping aid, never a stored entity or a new attestation. The reader rechecks every selected body against ordered native constituents, including all run lengths. Each group needs at least two different replacements. Groups can intersect, so their occurrence counts cannot be added. Whitespace alone can vary. For a single candidate use `inspect_body_shape.sql` as a separate check. The highest shared record check expects embedded claim triples and reports the wrapper's direct rows separately from the projected series and the enclosed claims.
+
+For live API graph tests, set `LAPLACE_TEST_CONNINFO` and supply `LAPLACE_NOVEMBER_READING` and `LAPLACE_DECEMBER_READING` from `verify_riemann.py` for the selected release. These are also the two inputs of `verify-graph-walk.mjs`.

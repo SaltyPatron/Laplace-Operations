@@ -1,7 +1,7 @@
 -- Export witnessed implementation objects and nominate single-slot variations.
 -- laplace_parts preserves repetitions. For a compressed path, use the stored
 -- vertex ordinals and keep the entire run vector as part of the group key.
--- Check nominated instances against inspect_body_shape.sql before reporting.
+-- Use check_intersections.py for every ranked group or inspect_body_shape.sql for one.
 -- psql -Xwq --csv -v first=... -v second=... -v slots='{4,6}' -f ...
 \set ON_ERROR_STOP on
 \set FETCH_COUNT 4096

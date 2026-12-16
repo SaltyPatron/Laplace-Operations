@@ -85,7 +85,7 @@ def show(native, keys, members, widths):
                          if flag == "t"],
                  parts=[dict(ordinal=n, id=child, text=labels[child], run=run)
                         for n, child, run in sorted(parts[key])],
-                 testimony=testimony[key]) for key in keys]
+                 attested_series=testimony[key]) for key in keys]
 
 
 def main():
