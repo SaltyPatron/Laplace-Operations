@@ -1,7 +1,7 @@
 #Requires -Version 7
 # Exercise the installed-service selection and authenticated recovery boundaries.
 $ErrorActionPreference = 'Stop'
-$source = Join-Path $PSScriptRoot '../setup.ps1'
+$source = Join-Path $PSScriptRoot '../installation/setup-desktop.ps1'
 $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors -join '; ') }
