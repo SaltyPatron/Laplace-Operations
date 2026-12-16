@@ -9,6 +9,7 @@
 # Build output goes to stderr; stdout is the prefix alone.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+[ -n "${LAPLACE_BUILD:-}" ] || . "$here/laplace.env"
 name=${1:?usage: package.sh NAME SOURCE [VARIABLE=VALUE...]}
 source=$(cd "${2:?usage: package.sh NAME SOURCE [VARIABLE=VALUE...]}" && pwd)
 shift 2

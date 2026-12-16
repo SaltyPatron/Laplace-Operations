@@ -37,7 +37,8 @@ def checked(command, **kwargs):
 
 def config_load(path):
     config = json.loads(Path(path).read_text())
-    if config.get('schema') != 'laplace.modular-installation/v1' or config['host'] != socket.gethostname().lower():
+    short_host = socket.gethostname().split('.')[0].lower()
+    if config.get('schema') != 'laplace.modular-installation/v1' or config['host'].split('.')[0].lower() != short_host:
         raise ValueError('Modular declaration does not identify this host')
     for key in ('source', 'build', 'prefix', 'state', 'installed_config', 'environment_file', 'lock',
                 'restart_signal', 'receipts', 'tier0', 'flags', 'highway', 'grammars', 'ucd', 'pgbin', 'pgdata', 'socket'):
@@ -87,7 +88,7 @@ def select_manifest():
     spec.loader.exec_module(machine)
     declared = machine.resolve(Path(os.environ.get('LAPLACE_MACHINE_ENV') or '/etc/laplace/machine.env'), os.environ)
     supplied = os.environ.get('LAPLACE_MODULAR_MANIFEST') or declared.get('LAPLACE_MODULAR_MANIFEST')
-    path = Path(supplied) if supplied else ROOT / 'installation' / (socket.gethostname().lower() + '-modular.json')
+    path = Path(supplied) if supplied else ROOT / 'installation' / (socket.gethostname().split('.')[0].lower() + '-modular.json')
     if supplied or path.exists():
         config_load(path)
         return path

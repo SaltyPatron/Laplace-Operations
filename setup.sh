@@ -301,8 +301,13 @@ deps(){ part dependencies
   # without anyone's environment: the server's user, the agent and a systemd unit have none.
   printf '%s\n' "$LAPLACE_ICU_DIR/lib" > /etc/ld.so.conf.d/laplace-icu.conf
   rt=$(ls -d /opt/intel/oneapi/compiler/[0-9]*/lib 2>/dev/null | sort -V | tail -1)
-  [ -n "$rt" ] && printf '%s\n' "$rt" > /etc/ld.so.conf.d/laplace-oneapi.conf
-  ldconfig 2>/dev/null; say "loader" "ICU 78${rt:+, oneAPI runtime $rt}"
+  mkl=$(ls -d /opt/intel/oneapi/mkl/[0-9]*/lib 2>/dev/null | sort -V | tail -1)
+  if [ -n "$rt" ] || [ -n "$mkl" ]; then
+    { [ -n "$rt" ] && printf '%s\n' "$rt"; [ -n "$mkl" ] && printf '%s\n' "$mkl"; } > /etc/ld.so.conf.d/laplace-oneapi.conf
+  fi
+  ldconfig 2>/dev/null; say "loader" "ICU 78${rt:+, oneAPI runtime $rt}${mkl:+, MKL $mkl}"
+  local cores
+  cores=$(nproc 2>/dev/null || echo 4)
   # Each build's output is its own log under $LAPLACE_WORK/logs/root; a failure is said and the next dependency is
   # tried (the loop is a pipeline: without this, one failure ended it in silence).
   echo "$DEPS" | while read -r name proof how origin branch; do [ -n "$name" ] || continue

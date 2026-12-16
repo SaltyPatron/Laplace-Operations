@@ -51,9 +51,10 @@ def collect_declared(config, windows=False):
     environment = {key: value for key, value in os.environ.items() if not key.startswith('PG')}
     environment['PGCONNECT_TIMEOUT'] = '10'
     prefix, databases = [], None
+    short_host = socket.gethostname().split('.')[0].lower()
     if windows:
         targets = [target for target in config['targets'] if target.get('authentication') == 'sspi'
-                   and target['host'].lower() == socket.gethostname().lower()]
+                   and target['host'].split('.')[0].lower() == short_host]
         if len(targets) != 1:
             raise ValueError('Native stage cleanup requires the declared local database host')
         target = targets[0]
@@ -64,7 +65,7 @@ def collect_declared(config, windows=False):
                            PGSSLROOTCERT=str(Path(config['state']) / 'hart-desktop-postgresql.crt'),
                            PGPASSFILE=str(Path(config['state']) / 'unused-no-password-file'))
     else:
-        if config['host'].lower() != socket.gethostname().lower():
+        if config['host'].split('.')[0].lower() != short_host:
             raise ValueError('Native stage cleanup declaration belongs to another host')
         pgbin = config['pgbin']
         role = (config.get('operator_client') or {}).get('role') or os.environ.get('LAPLACE_ROLE', 'laplace')

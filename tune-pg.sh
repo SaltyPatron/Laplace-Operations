@@ -42,7 +42,10 @@
 # max_locks_per_transaction sizes a shared table of that many slots per allowed connection.
 set -euo pipefail
 _tune_here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-[ -n "${LAPLACE_PGDATA:-}" ] || . "$_tune_here/laplace.env"
+if [ -z "${LAPLACE_PGDATA:-}" ] || [ -z "${LAPLACE_PGWAL:-}" ] || [ -z "${LAPLACE_PG_DIR:-}" ] \
+   || [ -z "${LAPLACE_PG_SERVICE_ACCOUNT:-}" ] || [ -z "${LAPLACE_PGSERVICE:-}" ]; then
+  . "$_tune_here/laplace.env"
+fi
 # A workflow that exports an empty LAPLACE_CONNINFO must still get this file's default.
 # ${VAR:-default} does not fill an empty string.
 if [ -z "${LAPLACE_CONNINFO:-}" ]; then
@@ -156,12 +159,8 @@ _tune_salty_script() {
   return 1
 }
 _tune_python() {
-  local cand
   if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then command -v python3; return 0; fi
   if command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then command -v python; return 0; fi
-  for cand in "/c/Users/ahart/AppData/Local/Python/pythoncore-3.15-64/python.exe"; do
-    [ -x "$cand" ] && { printf '%s\n' "$cand"; return 0; }
-  done
   return 1
 }
 _tune_invoke_salty() {  # $1 = plan | declared
@@ -173,7 +172,7 @@ _tune_invoke_salty() {  # $1 = plan | declared
   rotational=$(fact_rotational); set -- $(fact_wal_bytes); wal_bytes=$1; shared=$2
   [ "$cores" -ge 1 ] || cores=1; [ "$threads" -ge "$cores" ] || threads=$cores
   local avw ingest serving locks reserved_conns conns active work_nodes wal_level wal_senders trace
-  avw=$(max 3 $((cores / 2)))
+  avw=$(min 6 "$(max 3 $((cores / 2)))")
   case $PROFILE in
     substrate) ingest=$((1 + 2 * cores + 3)); serving=${LAPLACE_PG_SERVING:-$((4 * threads))}; locks=1024; wal_level=minimal; wal_senders=0 ;;
     app)       ingest=0; serving=${LAPLACE_PG_SERVING:-$(max 16 $((8 * threads)))}; locks=64; wal_level=replica; wal_senders=3 ;;

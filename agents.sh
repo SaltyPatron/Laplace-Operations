@@ -60,7 +60,7 @@ agent(){ repo=$1; part "$repo"
   # A registered listener must be idle and stopped before its workspace moves.
   # Keep its registration and credentials; update only the local work directory.
   if [[ -f "$r/.runner" ]] && { [[ $(jq -r .workFolder "$r/.runner") != "$agent_work" ]] || ! grep -Fxq "LAPLACE_BUILD=$agent_build" "$r/.env"; }; then
-    processes=$(ps -u "$user" -o args=)
+    processes=$(ps -u "$user" -o args= || true)
     if awk -v worker="$r/bin/Runner.Worker" '$1 == worker {found=1} END {exit !found}' <<<"$processes"; then
       echo "Runner $repo has an active job; retry setup after it finishes" >&2; return 1
     fi

@@ -1,7 +1,14 @@
 # Exercise the real installer wrapper against an isolated packaging process.
 param([string]$Python)
 $ErrorActionPreference='Stop'
-if(-not $Python){$Python=(& python -c 'import sys; print(sys.executable)').Trim()}
+if(-not $Python){
+    foreach($cand in @('py','python','python3')){
+        if(Get-Command $cand -ErrorAction SilentlyContinue){
+            $resolved = if($cand -eq 'py'){ (& py -3 -c 'import sys; print(sys.executable)' 2>$null) } else { (& $cand -c 'import sys; print(sys.executable)' 2>$null) }
+            if($LASTEXITCODE -eq 0 -and $resolved){ $Python = "$resolved".Trim(); break }
+        }
+    }
+}
 if(-not(Test-Path -LiteralPath $Python -PathType Leaf)){throw 'Select an installed Python interpreter.'}
 $temporary=Join-Path ([IO.Path]::GetTempPath()) ('laplace client argv-'+[guid]::NewGuid().ToString('N'))
 $previousPython=$env:LAPLACE_TEST_PYTHON

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def selection(config):
-    if config['host'].lower() != socket.gethostname().lower():
+    if config['host'].split('.')[0].lower() != socket.gethostname().split('.')[0].lower():
         raise ValueError('Restart controller declaration selects another host')
     unit = config['database_service'].removesuffix('.service') + '.service'
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]*\.service', unit):

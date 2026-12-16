@@ -323,6 +323,7 @@ def main():
     git = ['git', '-c', f'safe.directory={ROOT}', '-C', str(ROOT)]
     result['operations_revision'] = checked(git + ['rev-parse', 'HEAD'], text=True, timeout=10).strip()
     result['dirty_source'] = bool(checked(git + ['status', '--porcelain'], text=True, timeout=10).strip())
+    sync = None
     try:
         with open(Path(config['machine']['LAPLACE_LOCKS']) / 'host-resource.lock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -355,7 +356,14 @@ def main():
         raise
     finally:
         result['finished_utc'] = datetime.now(timezone.utc).isoformat()
-        sync.atomic(receipt, json.dumps(result, indent=2) + '\n', 0o644, 0, 0)
+        payload = json.dumps(result, indent=2) + '\n'
+        if sync is not None:
+            sync.atomic(receipt, payload, 0o644, 0, 0)
+        else:
+            tmp = receipt.with_name(f'.{receipt.name}.tmp.{os.getpid()}')
+            tmp.write_text(payload, encoding='utf-8')
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, receipt)
         print(f'Repair {result["status"]}; receipt: {receipt}', flush=True)
 
 

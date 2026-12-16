@@ -161,8 +161,11 @@ function TunePythonExe {
         $cmds = Get-Command $name -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -notmatch 'WindowsApps' }
         foreach ($cmd in $cmds) { return $cmd.Source }
     }
-    if (Test-Path -LiteralPath 'C:\Users\ahart\AppData\Local\Python\pythoncore-3.15-64\python.exe') {
-        return 'C:\Users\ahart\AppData\Local\Python\pythoncore-3.15-64\python.exe'
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        $resolved = (& py -3 -c "import sys; print(sys.executable)" 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $resolved -and (Test-Path -LiteralPath $resolved.Trim())) {
+            return $resolved.Trim()
+        }
     }
     $null
 }

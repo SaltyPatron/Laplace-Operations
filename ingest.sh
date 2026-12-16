@@ -20,7 +20,7 @@ if [ "${1:-}" = --installed ]; then
   prefix=${LAPLACE_INSTALL_PREFIX:-/opt/laplace}
   share=$prefix/share/laplace
   export PATH="$prefix/bin:$PATH" LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-  export LAPLACE_TIER0="$share/tier0.bin" LAPLACE_FLAGS="$share/tier0.flags" LAPLACE_HIGHWAY="$share/highway.bin"
+  export LAPLACE_TIER0="$share/tier0.bin" LAPLACE_FLAGS="$share/tier0.flags" LAPLACE_HIGHWAY="$share/tier0.highway"
   export LAPLACE_CHESS="$share/tier0.chess" LAPLACE_GRAMMARS="$prefix/lib/grammars"
   export LAPLACE_MANIFEST="$share/manifest" LAPLACE_FIRMWARE="$share/firmware/program.firmware" LAPLACE_RECIPES="$share/recipes"
   [ -x "$prefix/bin/laplace" ] && [ -d "$LAPLACE_RECIPES" ] || { echo 'Installed Engine or recipes missing' >&2; exit 1; }

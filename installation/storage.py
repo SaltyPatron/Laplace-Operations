@@ -484,9 +484,10 @@ def main():
     source = absolute(os.environ.get('LAPLACE_SRC', '/repos/src'))
     site = absolute(os.environ.get('LAPLACE_SITE_WORK', str(work / 'mono-site')))
     config = json_file(args.modular_config)
-    if config and config.get('host') != socket.gethostname().lower():
+    short_host = socket.gethostname().split('.')[0].lower()
+    if config and config.get('host', '').split('.')[0].lower() != short_host:
         raise ValueError('Modular cleanup declaration belongs to another host')
-    if args.operation == 'clean' and socket.gethostname().lower() in ('hart-server', 'hart-prod', 'hart-cloud') and os.environ.get('GITHUB_ACTIONS') != 'true':
+    if args.operation == 'clean' and short_host in ('hart-server', 'hart-prod', 'hart-cloud') and os.environ.get('GITHUB_ACTIONS') != 'true':
         raise ValueError('Hosted cleanup runs through the storage GitHub Actions workflow; local cleanup is for developer machines')
     receipt = args.receipt or work / 'operations' / ('storage-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ') + '.json')
     lock = os.environ.get('LAPLACE_HOST_LOCK', os.environ.get('LAPLACE_LOCKS', str(work / 'locks')) + '/host-resource.lock')
