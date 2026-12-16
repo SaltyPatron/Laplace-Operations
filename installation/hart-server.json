@@ -5,7 +5,7 @@
   "log_archive_directory": "/logs/hart-server/archive",
   "storage_report_roots": ["/var", "/logs", "/hosting"],
   "required_mounts": ["/repos", "/data/pgdata", "/backup", "/hosting"],
-  "required_services": ["pgdata", "laplace-api", "laplace-mcp", "openbao", "nginx"],
+  "required_services": ["pgdata", "laplace-api", "laplace-modular-mcp", "openbao", "nginx"],
   "machine": {
     "LAPLACE_SRC": "/repos/src",
     "LAPLACE_BUILD": "/repos/build",

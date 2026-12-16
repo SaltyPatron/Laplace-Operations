@@ -14,9 +14,17 @@ if [ "${1:-}" = install ]; then
 fi
 bash "$LAPLACE_SRC/Laplace-Engine/tools/build_grammars.sh" "$LAPLACE_SRC/Laplace-Engine/recipes/formats/grammars" "$LAPLACE_GRAMMARS"
 native=$(bash "$here/native-package.sh" "$LAPLACE_SRC/Laplace-Native")
+contract=$(grep '^[a-z]' "$here/toolchain/determinism.tsv")
 for r in Laplace-postgres Laplace-Engine; do
-  cmake -S "$LAPLACE_SRC/$r" -B "$LAPLACE_BUILD/$r/icx-release" -G Ninja -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLaplaceNative_DIR="$native/lib/cmake/LaplaceNative" -DLAPLACE_NATIVE="$LAPLACE_SRC/Laplace-Native" -DLAPLACE_OPERATIONS="$here" -DLAPLACE_TIER0="$LAPLACE_TIER0" -DLAPLACE_RECIPES="$LAPLACE_SRC/Laplace-Engine/recipes"
-  cmake --build "$LAPLACE_BUILD/$r/icx-release"
+  b="$LAPLACE_BUILD/$r/icx-release"
+  mark="$b/.contract"
+  if [ -d "$b" ] && { [ ! -f "$mark" ] || [ "$(cat "$mark")" != "$contract" ]; }; then
+    echo "$r: the build tree was configured under another contract: made fresh"
+    rm -rf "$b"
+  fi
+  cmake -S "$LAPLACE_SRC/$r" -B "$b" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$here/toolchain/laplace.cmake" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLaplaceNative_DIR="$native/lib/cmake/LaplaceNative" -DLAPLACE_NATIVE="$LAPLACE_SRC/Laplace-Native" -DLAPLACE_OPERATIONS="$here" -DLAPLACE_TIER0="$LAPLACE_TIER0" -DLAPLACE_RECIPES="$LAPLACE_SRC/Laplace-Engine/recipes"
+  cmake --build "$b"
+  printf '%s' "$contract" > "$mark"
 done
 # Installed by same-filesystem atomic rename, never by overwriting in place:
 # a backend that has the old library mapped keeps the old inode.

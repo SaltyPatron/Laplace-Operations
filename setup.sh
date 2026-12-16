@@ -117,7 +117,7 @@ geos        $PREFIX/bin/geos-config             cmake      https://github.com/li
 proj        $PREFIX/bin/projinfo                cmake      https://github.com/OSGeo/PROJ.git                master
 gdal        $PREFIX/bin/gdal-config             cmake      https://github.com/OSGeo/gdal.git                master
 spectra     $PREFIX/include/Spectra/SymEigsSolver.h   headers   https://github.com/yixuan/spectra.git      master
-postgresql  $PGBIN/postgres                     configure  https://git.postgresql.org/git/postgresql.git    REL_18_STABLE
+postgresql  $PGBIN/postgres                     configure  https://git.postgresql.org/git/postgresql.git    REL_18_6
 postgis     $LAPLACE_PG_DIR/share/extension/postgis.control   postgis   https://git.osgeo.org/gitea/postgis/postgis.git   master
 blake3      $LAPLACE_DEPSRC/blake3/c/blake3.h   source     https://github.com/BLAKE3-team/BLAKE3.git        master
 core-math   $LAPLACE_DEPSRC/core-math/src       source     https://gitlab.inria.fr/core-math/core-math.git  master
@@ -318,7 +318,7 @@ deps(){ part dependencies
       cmake)     cmake -S "$src" -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX -DBUILD_TESTING=OFF && cmake --build "$b" && cmake --install "$b" && ldconfig ;;
       source)    ;;                                                        # built into Laplace by its own CMake
       headers)   install -d "$PREFIX/include/Spectra" && cp -a "$src/include/Spectra/." "$PREFIX/include/Spectra/" ;;
-      configure) mkdir -p "$b" && ( cd "$b" && { [ -f config.status ] || CC=icx CXX=icpx "$src/configure" --prefix="$LAPLACE_PG_DIR" --with-icu --with-ssl=openssl --with-lz4 --with-zstd --with-liburing \
+      configure) mkdir -p "$b" && ( cd "$b" && { [ -f config.status ] || CC=icx CXX=icpx CFLAGS="-O2 -fp-model=precise -ffp-contract=off" CXXFLAGS="-O2 -fp-model=precise -ffp-contract=off" "$src/configure" --prefix="$LAPLACE_PG_DIR" --with-icu --with-ssl=openssl --with-lz4 --with-zstd --with-liburing \
                    ICU_CFLAGS="-I$LAPLACE_ICU_DIR/include" ICU_LIBS="-L$LAPLACE_ICU_DIR/lib -licui18n -licuuc -licudata"; } \
                    && make -j"$cores" && make install ) \
                  && ln -sfn "$PGBIN/psql" "$PREFIX/bin/psql" && ln -sfn "$PGBIN/pg_config" "$PREFIX/bin/pg_config" ;;
