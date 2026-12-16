@@ -615,14 +615,38 @@ function deps([string[]]$Names, [switch]$SkipRuntimeClosure) {
 # the compiler's runtime); Windows' own are left to Windows. Read from the files themselves (dumpbin /dependents).
 function RuntimeClosure {
     if (-not (Test-Path (Join-Path $PgBin 'postgres.exe'))) { Say 'runtime closure' 'no PostgreSQL installed yet'; return }
-    if (-not (DevShell) -or -not (Get-Command dumpbin.exe -ErrorAction SilentlyContinue)) { throw 'no dumpbin: the developer shell does not provide Visual Studio''s tools' }
     $from = [Collections.Generic.List[string]]::new()
     foreach ($r in (Manifest | Where-Object { $_.kind -ne 'tool' -and $_.name -ne 'postgis' })) { foreach ($s in 'bin', 'bin64', 'lib') { $d = Join-Path (Prefix $r) $s; if (Test-Path $d) { $from.Add($d) } } }
+    $pgLib = Join-Path $PgDir 'lib'
+    function ClosureSig {
+        $items = [Collections.Generic.List[string]]::new()
+        foreach ($f in (Get-ChildItem $PgBin, $pgLib -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe', '.dll' } | Sort-Object FullName)) {
+            $items.Add("$($f.FullName)|$($f.Length)|$($f.LastWriteTimeUtc.Ticks)")
+        }
+        foreach ($cname in 'lz4.dll', 'zstd.dll') {
+            $src = $from | ForEach-Object { Join-Path $_ $cname } | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if ($src) {
+                $fi = Get-Item -LiteralPath $src
+                $items.Add("src:$($fi.FullName)|$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)")
+            }
+        }
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($items -join "`n"))
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+    }
+    $sigPath = Join-Path $PgDir '.runtime-closure.sig'
+    $curSig = ClosureSig
+    if ((Test-Path -LiteralPath $sigPath -PathType Leaf) -and ((Get-Content -LiteralPath $sigPath -Raw).Trim() -eq $curSig)) {
+        $v = & (Join-Path $PgBin 'postgres.exe') --version 2>&1
+        if ($LASTEXITCODE) { throw "postgres.exe does not start from its own directory (exit $LASTEXITCODE): a library it loads is in none of the manifest's prefixes" }
+        Say 'runtime closure' "complete (cached); $v"
+        return
+    }
+    if (-not (DevShell) -or -not (Get-Command dumpbin.exe -ErrorAction SilentlyContinue)) { throw 'no dumpbin: the developer shell does not provide Visual Studio''s tools' }
     $rt = Split-Path (Get-Command icx.exe).Source; if (Test-Path (Join-Path $rt 'libmmd.dll')) { $from.Add($rt) }
     $have = @{}; Get-ChildItem $PgBin -Filter *.dll | ForEach-Object { $have[$_.Name.ToLowerInvariant()] = $true }
     $queue = [Collections.Generic.Queue[string]]::new()
-    Get-ChildItem $PgBin, (Join-Path $PgDir 'lib') -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object { $queue.Enqueue($_.FullName) }
-    $seen = @{}; $copied = [Collections.Generic.List[string]]::new()
+    Get-ChildItem $PgBin, $pgLib -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object { $queue.Enqueue($_.FullName) }
+    $seen = @{}; $checkedCodecs = @{}; $copied = [Collections.Generic.List[string]]::new()
     while ($queue.Count) {
         $file = $queue.Dequeue(); if ($seen[$file]) { continue }; $seen[$file] = $true
         foreach ($line in (& dumpbin.exe /nologo /dependents $file 2>$null)) {
@@ -630,7 +654,8 @@ function RuntimeClosure {
             $key = $name.ToLowerInvariant()
             if ($have[$key]) {
                 # Existing codec copies must not survive a corrected dependency rebuild.
-                if ($key -in 'lz4.dll', 'zstd.dll') {
+                if ($key -in 'lz4.dll', 'zstd.dll' -and -not $checkedCodecs[$key]) {
+                    $checkedCodecs[$key] = $true
                     $codec = [IO.Path]::GetFileNameWithoutExtension($key)
                     $expected = $from | ForEach-Object { Join-Path $_ $name } | Where-Object { Test-Path $_ } | Select-Object -First 1
                     $installed = Join-Path $PgBin $name
@@ -656,6 +681,7 @@ function RuntimeClosure {
     }
     $v = & (Join-Path $PgBin 'postgres.exe') --version 2>&1
     if ($LASTEXITCODE) { throw "postgres.exe does not start from its own directory (exit $LASTEXITCODE): a library it loads is in none of the manifest's prefixes" }
+    Set-Content -LiteralPath $sigPath -Value (ClosureSig) -NoNewline
     Say 'runtime closure' "$(if ($copied.Count) { "copied $($copied.Count) beside postgres.exe: $($copied -join ' ')" } else { 'complete' }); $v"
 }
 $OpsRoot = $PSScriptRoot
