@@ -53,14 +53,15 @@ printf 'complete:%s\n' "$setup_runtime_verified" >> "$TRACE"
                                     text=True, capture_output=True, env=env, timeout=15)
             return result, trace.read_text().splitlines() if trace.exists() else []
 
-    def test_default_and_all_own_shared_and_modular_without_monorepo_mutations(self):
+    def test_default_and_all_own_shared_modular_and_declared_site(self):
         for args in ((), ('all',)):
             with self.subTest(args=args):
                 result, stages = self.run_setup(args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertNotIn('runtime', stages)
-                self.assertNotIn('site', stages)
-                self.assertLess(stages.index('modular'), stages.index('report'))
+                self.assertIn('site', stages)
+                self.assertLess(stages.index('modular'), stages.index('site'))
+                self.assertLess(stages.index('site'), stages.index('report'))
                 self.assertLess(stages.index('cluster'), stages.index('postgres'))
                 self.assertLess(stages.index('postgres'), stages.index('restart_controller'))
                 self.assertLess(stages.index('restart_controller'), stages.index('settings'))
@@ -85,6 +86,7 @@ printf 'complete:%s\n' "$setup_runtime_verified" >> "$TRACE"
         result, stages = self.run_setup(declared=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('application_database', stages)
+        self.assertNotIn('site', stages)
         self.assertNotIn('runtime', stages)
         self.assertEqual(stages[-1], 'complete:0')
 

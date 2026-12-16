@@ -17,11 +17,17 @@ setup_dispatch() {
         volumes; packages; rights; kernel; deps; cluster; postgres; restart-controller; settings; access; appdb; backup
         landing_of_all=1; landing; landing_of_all=
         configured_secrets
-        modular; agents; idlestop; report
+        modular; configured_site; agents; idlestop; report
         ;;
       *) "$p" ;;
     esac
   done
+}
+
+configured_site() {
+  if [[ -n ${LAPLACE_APP_DBNAME:-} ]]; then
+    site
+  fi
 }
 
 configured_secrets() {
