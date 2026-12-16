@@ -41,6 +41,7 @@ Set-Default LAPLACE_ENGINE_BUILD "$env:LAPLACE_BUILD_ROOT\build-win"
 Set-Default LAPLACE_DEPS    ([IO.Path]::Combine($env:LAPLACE_BUILD,'dependencies'))
 Set-Default LAPLACE_DEPSRC  "$env:LAPLACE_DEPS\src"
 Set-Default LAPLACE_EXTERNAL $env:LAPLACE_DEPSRC
+Set-Default LAPLACE_GRAMMAR_SRC (Join-Path $env:LAPLACE_EXTERNAL 'tree-sitter-grammars')
 Set-Default LAPLACE_DATA    "$env:LAPLACE_DATA_ROOT\data"
 Set-Default LAPLACE_MODELS  "$env:LAPLACE_DATA_ROOT\models"                 # model files the recipes read (Laplace-Engine recipes/tokenizers)
 

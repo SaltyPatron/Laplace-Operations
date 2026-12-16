@@ -11,6 +11,8 @@
   "mcp": "E:/Repositories/Laplace/Laplace-MCP",
   "native": "E:/Repositories/Laplace/Laplace-Native",
   "prepared": "E:/Data/Laplace/work/tier0",
+  "pdfium_runtime": "D:/Libraries/pdfium/156.0.8076.0",
+  "pdfium_sha256": "700876efa385c264df78aa9b510d6372eb8b10261d71f3b499e7823047f5faaf",
   "grammars": "D:/Libraries/build/Laplace/grammars",
   "ucd": "E:/Data/Ingest/UCD",
   "socket": "HART-DESKTOP",

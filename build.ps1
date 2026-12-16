@@ -23,6 +23,16 @@ $nativePrefix = & "$PSScriptRoot\native-package.ps1" (Join-Path $env:LAPLACE_SRC
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $nativeConfig = Join-Path $nativePrefix 'lib\cmake\LaplaceNative'
 
+# Keep source builds and their CTest runs on this Engine's grammar revisions.
+# The modular package has its own staged output and uses the same builder.
+if (-not $ExtensionOnly) {
+    $definitions = Join-Path $env:LAPLACE_SRC 'Laplace-Engine/recipes/formats/grammars'
+    if (Test-Path -LiteralPath $definitions) {
+        & pwsh -NoProfile -File "$PSScriptRoot/installation/build-grammars.ps1" -Source $definitions -Output $env:LAPLACE_GRAMMARS
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    }
+}
+
 $reposToBuild = if ($EngineOnly) { @('Laplace-Engine') } elseif ($ExtensionOnly) { @('Laplace-postgres') } else { @('Laplace-postgres', 'Laplace-Engine') }
 foreach ($r in $reposToBuild) {
     $b = Join-Path (Join-Path $env:LAPLACE_BUILD $r) 'icx-release'; $mark = Join-Path $b '.contract'

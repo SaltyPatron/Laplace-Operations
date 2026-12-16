@@ -234,7 +234,23 @@ def digest(path):
     return value.hexdigest()
 
 
-def reusable_release(config, revisions):
+def pdfium_inputs(config):
+    if not config.get("pdfium_runtime"):
+        return {}
+    home = Path(config["pdfium_runtime"])
+    library = home / "pdfium.dll"
+    notices = home / "licenses"
+    if digest(library) != config["pdfium_sha256"]:
+        raise ValueError("PDFium does not match the installation SHA256")
+    files = {"share/licenses/pdfium/" + f.relative_to(notices).as_posix(): f
+             for f in notices.rglob("*") if f.is_file()}
+    if not files:
+        raise ValueError("Missing PDFium license notices")
+    files["share/grammars/pdfium.dll"] = library
+    return files
+
+
+def reusable_release(config, revisions, grammars=None):
     """Reuse only an intact release whose current build/resource inputs match.
 
     Revision strings alone do not cover generated binaries, caches, grammars or
@@ -255,13 +271,15 @@ def reusable_release(config, revisions):
                 or hashlib.sha256(json.dumps(package, sort_keys=True).encode()).hexdigest() != release.name):
             return None
         inputs = runtime_binaries(config)
+        inputs.update(pdfium_inputs(config))
         for root, target in ((Path(config['engine']) / 'recipes', 'share/recipes'),
                              (Path(config['engine']) / 'firmware', 'share/firmware'),
                              (Path(config['native']) / 'manifest', 'share/manifest')):
             inputs.update({target + '/' + file.relative_to(root).as_posix(): file for file in root.rglob('*')
                            if file.is_file() and not (target == 'share/recipes' and file.relative_to(root).as_posix().startswith('formats/grammars/'))})
         inputs.update({'share/prepared/' + name: Path(config['prepared']) / name for name in PREPARED})
-        grammars = sorted(Path(config['grammars']).glob('*.dll'))
+        if grammars is None:
+            grammars = sorted(Path(config['grammars']).glob('*.dll'))
         if not grammars:
             return None
         inputs.update({'share/grammars/' + file.name: file for file in grammars})
@@ -359,15 +377,22 @@ def main():
         if source_revisions() != revisions:
             raise ValueError('Client sources changed while building the runtime')
         grammar_source = Path(config['grammars'])
+        # The shared grammar directory can be mapped by long-running readers.
+        # Build authored replacements in the package build tree, and overlay
+        # only the current builder inventory on the external dependencies.
+        staged = None
         definitions = Path(config['engine']) / 'recipes/formats/grammars'
         if definitions.is_dir():
             builder = Path(__file__).resolve().parent / 'build-grammars.ps1'
+            grammar_build = Path(config['mcp_build'] if has_mcp else config['build']) / 'grammars'
+            staged = grammar_build / 'runtime'
             build_run(['pwsh', '-NoProfile', '-File', str(builder), '-Source', str(definitions),
-                       '-Output', str(grammar_source), '-BuildDirectory', str(Path(config['mcp_build'] if has_mcp else config['build']) / 'grammars'),
+                       '-Output', str(staged), '-BuildDirectory', str(grammar_build),
                        *(['-Force'] if args.force else [])])
+        grammars = sorted(artifacts.grammar_inputs(grammar_source, staged, suffix='.dll').values())
         print(json.dumps({'prepared_highway': prepare_highway(config)}), flush=True)
         print(json.dumps({'prepared_chess': prepare_chess(config)}), flush=True)
-        reusable = reusable_release(config, revisions) if not args.force else None
+        reusable = reusable_release(config, revisions, grammars) if not args.force else None
         if reusable is not None:
             ensure_release_access(config, reusable, operator_sid)
             print(json.dumps({'release': str(reusable), 'reused': True, 'copied': 0,
@@ -389,12 +414,17 @@ def main():
         shutil.copytree(Path(config['engine']) / 'firmware', candidate / 'share/firmware', copy_function=stage_file)
         shutil.copytree(Path(config['native']) / 'manifest', candidate / 'share/manifest', copy_function=stage_file)
         copy_prepared(Path(config['prepared']), candidate / 'share/prepared')
-        grammars = sorted(grammar_source.glob('*.dll'))
         if not grammars:
             raise ValueError('No compiled Windows grammars at the declared path')
         (candidate / 'share/grammars').mkdir()
         for file in grammars:
             stage_file(file, candidate / 'share/grammars' / file.name)
+        for name, source in pdfium_inputs(config).items():
+            target = candidate / name
+            target.parent.mkdir(exist_ok=True, parents=True)
+            if target.exists():
+                raise ValueError('Duplicate PDFium library in prepared grammars')
+            stage_file(source, target)
         directories = [Path(path) for path in config['runtime_directories']]
         # oneMKL selects CPU kernels dynamically; these do not appear in PE imports.
         for pattern in config['mkl_runtime_libraries']:

@@ -40,7 +40,7 @@ if ($EngineRoot) {
             continue
         }
         # Text/layout/media and the current PGN provider are native Engine grammars.
-        if ($language -in 'text','layout','pgn','audio','image' -or (Test-Path -LiteralPath (Join-Path $engine "recipes/formats/grammars/$language/grammar.js"))) { continue }
+        if ($language -in 'text','layout','pgn','audio','image','video','git','pdfium' -or (Test-Path -LiteralPath (Join-Path $engine "recipes/formats/grammars/$language/grammar.js"))) { continue }
         $name = if ($grammarAliases.ContainsKey($language)) { $grammarAliases[$language] } else { 'tree-sitter-' + $language }
         $required += $name
     }

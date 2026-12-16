@@ -400,6 +400,22 @@ class PackageReuse(unittest.TestCase):
         self.assertFalse(any(config['build'] in command for command in commands))
         self.assertEqual(binaries['bin/laplace.exe'], engine / 'bin/laplace.exe')
 
+    def test_staged_grammar_selection_and_release_identity(self):
+        prepared, built = self.root / 'grammars', self.root / 'built'
+        built.mkdir()
+        def selected():
+            return self.package.artifacts.grammar_inputs(prepared, built, suffix='.dll')
+        (built / 'grammars.json').write_text('{"grammars":["latex"]}')
+        (built / 'unused.dll').touch()
+        latex = 'libtree-sitter-latex.dll'
+        (prepared / latex).write_bytes(b'active')
+        with self.assertRaisesRegex(ValueError, 'compiled grammar'):
+            selected()
+        (built / latex).write_bytes(b'replacement')
+        self.assertEqual(selected(), {'test.dll': prepared / 'test.dll', latex: built / latex})
+        self.assertEqual((prepared / latex).read_bytes(), b'active')
+        self.assertIsNone(self.package.reusable_release(self.config, self.revisions, list(selected().values())))
+
     def test_unchanged_release_is_reused_without_writing_it(self):
         timestamps = {path: path.stat().st_mtime_ns for path in self.release.rglob('*') if path.is_file()}
         for _ in range(2):

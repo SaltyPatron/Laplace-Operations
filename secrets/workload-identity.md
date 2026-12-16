@@ -32,7 +32,13 @@ python3 secrets/workload-identity.py --policy "$POLICY" --environment "$SITE" \
 
 `runtime.read` covers substrate counts, the operation catalog, native storage proof, decomposition and controller status. Add `explore.read` for installed browser inspection. Add `mcp.read` only for workloads that use the hosted MCP read tools. The service rejects explicit quote consumption, administrative changes and writes. Existing entitlement gates still apply.
 
-Reconciliation keeps the principal ID and replaces its scope selection. The enrollment command modifies OpenBao and the specified policy file. Distribute the resulting policy to the corresponding installation using its protected configuration channel if the command runs elsewhere. Do this before enabling publication. The desktop installer and release scripts check the verification credential before cutover.
+Reconciliation keeps the principal ID and replaces its scope selection. The enrollment command modifies OpenBao and the specified policy file. Distribute the resulting policy to the corresponding installation using its protected configuration channel if the command runs elsewhere.
+
+## Desktop publication and verification
+
+On an enrolled SSPI desktop, routine IIS publication uses the declared Windows deployer, local databases over verified TLS and the installed owner policy. It checks the served assets, readiness, PostgreSQL text recomposition, provider callbacks and rejection of anonymous access on protected routes. Owner selection changes require explicit enrollment. Keep the installed policy and declaration together.
+
+The publication receipt records the scope as `local-publication`. Run `pwsh -File ./laplace.ps1 verify -Target desktop -Installed` from Operations for the separate service identity check. This requests a workload assertion and checks authenticated API operations, native storage proofs and the remote chess controller. The remote checks remain separate from local deployment success. Provisioning and credential rotation still require the issuer.
 
 On HART-DESKTOP the development launcher and IIS use the same protected grant and the Windows user's DPAPI enrollment. After `laplace.ps1 enroll-development`, run the following from Operations in PowerShell using the installation administrator session and the reviewed expiration. A general client API key in the user's environment does not select the deployment principal.
 

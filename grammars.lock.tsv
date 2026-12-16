@@ -145,6 +145,7 @@ tree-sitter-koto	https://github.com/koto-lang/tree-sitter-koto	e8d41cbaca867aa1b
 tree-sitter-kusto	https://github.com/Willem-J-an/tree-sitter-kusto	8353a1296607d6ba33db7c7e312226e5fc83e8ce
 tree-sitter-lalrpop	https://github.com/traxys/tree-sitter-lalrpop	27b0f7bb55b4cabd8f01a933d9ee6a49dbfc2192
 tree-sitter-latex	https://github.com/latex-lsp/tree-sitter-latex	7e0ecdc02926c7b9b2e0c76003d4fe7b0944f957
+tree-sitter-lean	https://github.com/Julian/tree-sitter-lean	eb87b4b1387e7962652075f5d1506119a8dfdea4
 tree-sitter-ledger	https://github.com/cbarrete/tree-sitter-ledger	22a1ab8195c1f6e808679f803007756fe7638c6f
 tree-sitter-leo	https://github.com/r001/tree-sitter-leo	6bc5564917edacd070afc4d33cf5e2e677831ea9
 tree-sitter-linkerscript	https://github.com/amaanq/tree-sitter-linkerscript	f99011a3554213b654985a4b0a65b3b032ec4621

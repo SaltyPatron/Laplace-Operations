@@ -186,16 +186,29 @@ def materialize(source, target, store):
     return inventory
 
 
-def grammar_inputs(prepared, compiled=None):
+def grammar_inputs(prepared, compiled=None, *, suffix='.so'):
     prepared = Path(prepared)
     if not prepared.is_dir():
         raise ValueError('Prepared grammar input directory is absent: ' + str(prepared))
-    selected = {path.name: path for path in sorted(prepared.glob('*.so'))}
+    selected = {path.name: path for path in sorted(prepared.glob('*' + suffix))}
     if compiled is not None:
-        owned = list(Path(compiled).glob('*.so'))
+        compiled = Path(compiled)
+        if suffix == '.dll':
+            inventory = json.loads((compiled / 'grammars.json').read_text(encoding='utf-8'))['grammars']
+            owned = [compiled / f'libtree-sitter-{name}.dll' for name in inventory]
+            for binary in owned:
+                if binary.parent != compiled or not binary.is_file():
+                    raise ValueError('Missing or invalid compiled grammar: ' + str(binary))
+        else:
+            owned = list(compiled.glob('*' + suffix))
         if not owned:
             raise ValueError('The selected Engine produced no recipe grammars')
         selected.update((path.name, path) for path in owned)
+    if 'pdfium.so' in selected:
+        notices = selected['pdfium.so'].with_name('pdfium-LICENSES.txt')
+        if not notices.is_file() or not notices.stat().st_size:
+            raise ValueError('Missing PDFium redistribution notices')
+        selected[notices.name] = notices
     if not selected:
         raise ValueError('No compiled grammars at the declared input roots')
     return selected
@@ -217,7 +230,8 @@ def snapshot_grammars(prepared, compiled, target):
             if digest(stage / name) != expected:
                 raise ValueError('Grammar input changed during snapshot: ' + str(source))
         stage.rename(target)
-    return {'grammars': len(selected), 'prepared': str(prepared), 'compiled': str(compiled), 'runtime': str(target)}
+    return {'grammars': sum(name.endswith('.so') for name in selected),
+            'prepared': str(prepared), 'compiled': str(compiled), 'runtime': str(target)}
 
 
 if __name__ == '__main__':
