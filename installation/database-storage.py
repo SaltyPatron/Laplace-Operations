@@ -19,11 +19,12 @@ def collect(pgbin, connection, environment, databases=None, prefix=()):
             raise ValueError(f'Native stage cleanup failed in {database}: {result.stderr.strip()}')
         return result.stdout.strip()
 
-    if databases is None:
-        databases = query('postgres', """SELECT datname FROM pg_catalog.pg_database
+    existing = set(query('postgres', """SELECT datname FROM pg_catalog.pg_database
 WHERE datallowconn AND NOT datistemplate
 AND pg_catalog.has_database_privilege(oid,'CONNECT') ORDER BY datname;
-""").splitlines()
+""").splitlines())
+    if databases is None:
+        databases = sorted(existing)
     # Resolve the installed namespace through extension membership. No schema
     # guesses, search_path changes, client-side row deletion, or table-name sweep.
     sql = """SELECT pg_catalog.format(
@@ -37,6 +38,9 @@ WHERE e.extname='laplace'
 """
     results = []
     for database in databases:
+        if database not in existing:
+            results.append(dict(database=database, status='absent', loads=[]))
+            continue
         output = query(database, sql)
         results.append(dict(database=database, status='passed' if output else 'not_installed',
                             loads=json.loads(output) if output else []))
