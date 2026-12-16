@@ -9,7 +9,10 @@ $null=New-Item -ItemType Directory -Force -Path $BuildDirectory
 $savedTemp=$env:TEMP; $savedTmp=$env:TMP
 Push-Location $BuildDirectory
 try {
-    $env:TEMP=$BuildDirectory; $env:TMP=$BuildDirectory
+    # Intel icx inherits the owner of $env:TEMP into its per-invocation temp dir ACL,
+    # which locks out non-elevated runs if $BuildDirectory was created elevated.
+    if(-not $env:TEMP -or -not (Test-Path -LiteralPath $env:TEMP -PathType Container)){ $env:TEMP=$BuildDirectory }
+    if(-not $env:TMP -or -not (Test-Path -LiteralPath $env:TMP -PathType Container)){ $env:TMP=$env:TEMP }
     $exe=Join-Path $BuildDirectory 'lz4-roundtrip.exe'
     & icx /nologo /MD /Od (Join-Path $PSScriptRoot 'lz4-roundtrip.c') "/Fe:$exe"
     if($LASTEXITCODE){throw 'LZ4 regression probe compilation failed.'}
