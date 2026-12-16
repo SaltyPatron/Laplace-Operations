@@ -91,9 +91,7 @@ Step tune-pg  { & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'tune-pg.ps
 Step build    { & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1') install }
 Step pg-paths { & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'installation\Reset-PgExtensionPaths.ps1') -Database $db }
 Step highway-fingerprint { & laplace.exe highway --fingerprint }
-if (-not (Get-ChildItem $env:LAPLACE_GRAMMARS -ErrorAction SilentlyContinue)) {
-    Step grammars { & 'C:\Program Files\Git\bin\bash.exe' (Join-Path $env:LAPLACE_SRC 'Laplace-Engine\tools\build_grammars.sh') $env:LAPLACE_GRAMMAR_SRC $env:LAPLACE_GRAMMARS }
-}
+Step grammars { & 'C:\Program Files\Git\bin\bash.exe' (Join-Path $env:LAPLACE_SRC 'Laplace-Engine\tools\build_grammars.sh') $env:LAPLACE_GRAMMAR_SRC $env:LAPLACE_GRAMMARS }
 Step deploy   { & laplace.exe deploy --configure-server-cache }
 if (Test-Path -LiteralPath $subSchema) {
     Step substrate-schema { & $psql -X -w $env:LAPLACE_CONNINFO -v ON_ERROR_STOP=1 -1 -q -f (Join-Path $subSchema '10_substrate.sql') -f (Join-Path $subSchema '20_substrate_grants.sql') }
