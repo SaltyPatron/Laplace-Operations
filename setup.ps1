@@ -489,6 +489,19 @@ function deps([string[]]$Names, [switch]$SkipRuntimeClosure) {
             Say 'laplace-math' "built: $Math"
         }
     }
+    function Assert-CodecRegression([string]$Name, [string]$DllPath, [string]$BuildDir, [string]$PrefixDir) {
+        $probePs1 = Join-Path $PSScriptRoot "tests/windows-$Name.ps1"
+        $probeC = Join-Path $PSScriptRoot "tests/$Name-roundtrip.c"
+        $stamp = Join-Path $PrefixDir '.regression.sha256'
+        $sig = ((Get-FileHash -LiteralPath $DllPath -Algorithm SHA256).Hash + ':' +
+                (Get-FileHash -LiteralPath $probePs1 -Algorithm SHA256).Hash + ':' +
+                (Get-FileHash -LiteralPath $probeC -Algorithm SHA256).Hash)
+        if ((Test-Path -LiteralPath $stamp -PathType Leaf) -and ((Get-Content -LiteralPath $stamp -Raw).Trim() -eq $sig)) {
+            return
+        }
+        & $probePs1 -Library $DllPath -BuildDirectory $BuildDir
+        Set-Content -LiteralPath $stamp -Value $sig -NoNewline
+    }
     foreach ($r in $toBuild) {
         $what = "$($r.name) $($r.version)"
         $proof = Proof $r; $prefix = Prefix $r; $checkout = Checkout $r; $b = Join-Path (Join-Path $Build 'deps') $r.name
@@ -496,8 +509,8 @@ function deps([string[]]$Names, [switch]$SkipRuntimeClosure) {
         $mark = ContractMark $r; $compiled = $r.build -ne 'headers'
         if (Test-Path $proof) {
             if (-not $compiled -or ((Test-Path $mark) -and (Get-Content $mark -Raw) -eq (DependencyContract $r))) {
-                if ($r.name -eq 'lz4') { & "$PSScriptRoot/tests/windows-lz4.ps1" -Library (Join-Path $prefix 'bin/lz4.dll') -BuildDirectory (Join-Path $b 'regression') }
-                if ($r.name -eq 'zstd') { & "$PSScriptRoot/tests/windows-zstd.ps1" -Library (Join-Path $prefix 'bin/zstd.dll') -BuildDirectory (Join-Path $b 'regression') }
+                if ($r.name -eq 'lz4') { Assert-CodecRegression 'lz4' (Join-Path $prefix 'bin/lz4.dll') (Join-Path $b 'regression') $prefix }
+                if ($r.name -eq 'zstd') { Assert-CodecRegression 'zstd' (Join-Path $prefix 'bin/zstd.dll') (Join-Path $b 'regression') $prefix }
                 Say $what "installed at $prefix"; continue
             }
             Say $what $(if (Test-Path $mark) { 'the contract changed since it was built: built again' } else { 'built before the contract was recorded: built again' })
@@ -584,8 +597,8 @@ function deps([string[]]$Names, [switch]$SkipRuntimeClosure) {
                 }
             }
             if (-not (Test-Path $proof)) { throw "DID NOT INSTALL: no $proof; the build is $b" }
-            if ($r.name -eq 'lz4') { & "$PSScriptRoot/tests/windows-lz4.ps1" -Library (Join-Path $prefix 'bin/lz4.dll') -BuildDirectory (Join-Path $b 'regression') }
-            if ($r.name -eq 'zstd') { & "$PSScriptRoot/tests/windows-zstd.ps1" -Library (Join-Path $prefix 'bin/zstd.dll') -BuildDirectory (Join-Path $b 'regression') }
+            if ($r.name -eq 'lz4') { Remove-Item (Join-Path $prefix '.regression.sha256') -Force -ErrorAction SilentlyContinue; Assert-CodecRegression 'lz4' (Join-Path $prefix 'bin/lz4.dll') (Join-Path $b 'regression') $prefix }
+            if ($r.name -eq 'zstd') { Remove-Item (Join-Path $prefix '.regression.sha256') -Force -ErrorAction SilentlyContinue; Assert-CodecRegression 'zstd' (Join-Path $prefix 'bin/zstd.dll') (Join-Path $b 'regression') $prefix }
             if ($compiled) { Set-Content -Path $mark -Value (DependencyContract $r) -NoNewline }
             Say $what "built and installed at $prefix"
         }
