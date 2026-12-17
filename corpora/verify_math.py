@@ -28,12 +28,35 @@ def independently_check(row, original):
     literal = re.fullmatch(r"\$([0-9]+(?:/[0-9]+)?)\$", text)
     fraction = re.fullmatch(r"\$\\(?:d|t)?frac\{([0-9]+)\}\{([0-9]+)\}\$", text)
     equality = re.fullmatch(r"\$([0-9]+)=([0-9]+)\+([0-9]+)\$", text)
+    radical = re.fullmatch(r"\$(?:(\d+)\+(\d+)/)?\\sqrt([2-9])\$", text)
     if literal:
         expected = str(Fraction(literal[1]))
         operators = ["arith1#divide"] if "/" in text else []
     elif fraction:
         expected = str(Fraction(int(fraction[1]), int(fraction[2])))
         operators = ["arith1#divide"]
+    elif radical:
+        # Independently check the defining polynomial, the positive branch,
+        # and the order of both OpenMath arguments, using exact fractions.
+        steps = row["instructions"]
+        root, = (i for i in steps if i.get("op") == "arith1#root")
+        base, degree = (steps[arg] for arg in root["arguments"])
+        n = int(radical[3])
+        if any(not i.get("literal") or i["denominator"] != "1" or int(i["numerator"]) != value
+               for i, value in ((base, n), (degree, 2))):
+            raise ValueError(f"Incorrect OpenMath root arguments for {text}")
+        shifted = radical[1] is not None
+        shift = int(radical[1] or 0)
+        squared = Fraction(int(radical[2])**2, n) if shifted else Fraction(n)
+        for step, offset, square in ((root, 0, Fraction(n)), (steps[-1], shift, squared)):
+            term = step["radical"]
+            real = Fraction(int(step["numerator"]), int(step["denominator"]))
+            coeff = Fraction(int(term["numerator"]), int(term["denominator"]))
+            d = int(term["radicand"])
+            if real != offset or d <= 1 or coeff <= 0 or coeff**2 * d != square:
+                raise ValueError(f"Incorrect exact root for {text}")
+        expected = (f"{shift}+" if shift else "") + (f"{coeff}*" if coeff != 1 else "") + f"sqrt({d})"
+        operators = ["arith1#root"] + (["arith1#divide", "arith1#plus"] if shifted else [])
     elif equality:
         expected = str(int(equality[1]) == int(equality[2]) + int(equality[3])).lower()
         operators = ["arith1#plus", "relation1#eq"]
@@ -166,6 +189,9 @@ def main():
             if r["status"] == "abstained":
                 if r["result"] is not None or not r["reason"] or "instructions" in r:
                     raise ValueError("Unsupported input returned a result")
+                missing = r.get("missingBindings", [])
+                if (r["reason"] == "unbound variable") != bool(missing) or len(set(missing)) != len(missing):
+                    raise ValueError(f"Incorrect binding obligations: {r}")
             elif r["status"] != "computed" or not r["instructions"]:
                 raise ValueError(r)
         if (child.returncode == 3) != any(r["status"] == "abstained" for r in rows):
@@ -223,6 +249,19 @@ def main():
                            (["q=0"], None), (["q=3", "r=2"], None)):
         if run([variable], *values)[0]["result"] != answer:
             raise ValueError(f"Wrong execution with {values}")
+    indexed = examples["$x_i$"]
+    if any(row.get("missingBindings") != ["x_i"] for row in indexed):
+        raise ValueError("Indexed variable lost its subscript")
+    assigned = run([r["claim"] for r in indexed], "x_i=-7/3")
+    if any(r["result"] != "-7/3" or r["instructions"][0]["variable"] != "x_i" for r in assigned):
+        raise ValueError("Explicit indexed binding changed")
+    if run([indexed[0]["claim"]], "x=1")[0]["result"] is not None:
+        raise ValueError("A base letter supplied an indexed binding")
+    for text in (r"$\sqrt2$", r"$1+1/\sqrt2$"):
+        if not examples.get(text) or any(r["status"] != "computed" for r in examples[text]):
+            raise ValueError(f"Missing exact result for {text}")
+        if run([examples[text][0]["claim"]], cd=notation)[0].get("reason") != "missing dictionary testimony":
+            raise ValueError("A radical ran without OpenMath authority")
     sample = examples["$1/100$"][0]
     for changed, reason in ((dict(src=notation), "claim absent"), (dict(cd=notation), "missing dictionary"),
                             (dict(mapping=dictionary), "missing notation")):
