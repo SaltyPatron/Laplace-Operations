@@ -33,47 +33,49 @@ def manifest(data, source, *, include_pdf=True):
     return root, paths
 
 
-def batches(root, paths, budget, jobs):
-    # A no-load process retains every composition. Bound each invocation, never
-    # split an input file, and group complete subdirectories on long Windows paths.
-    sizes = Counter()
-    children = {}
+def verify_inputs(root, paths, jobs):
+    # Independent publisher digests cover the original bytes, not Merkle IDs.
     def check(path):
-        f = root / path
-        payload = f.read_bytes()
-        if hashlib.sha256(payload).hexdigest() != paths[path]:
+        with (root / path).open("rb") as stream:
+            actual = hashlib.file_digest(stream, "sha256").hexdigest()
+        if actual != paths[path]:
             raise ValueError(f"Source checksum mismatch for {path}")
-        return f, len(payload)
 
     entries = list(paths)
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         for start in range(0, len(entries), 4096):
             group = entries[start:start + 4096]
-            for f, size in pool.map(check, group):
-                while f != root:
-                    sizes[f] += size
-                    children.setdefault(f.parent, set()).add(f)
-                    f = f.parent
-            print(f"{start + len(group)}/{len(entries)} file checksums verified", flush=True)
+            list(pool.map(check, group))
 
-    def units(directory):
-        for item in sorted(children[directory]):
-            if item in children and sizes[item] > budget:
-                yield from units(item)
-            else:
-                yield item
 
-    batch, size, chars = [], 0, 0
-    for item in units(root):
-        cost = len(str(item).encode("utf-16-le")) // 2 + 3
-        if batch and (size + sizes[item] > budget or chars + cost > 29000):
-            yield batch
-            batch, size, chars = [], 0, 0
-        batch.append(str(item))
-        size += sizes[item]
-        chars += cost
-    if batch:
-        yield batch
+def read_source(args, root, paths):
+    if args.read_log:
+        return args.read_log.read_text(encoding="utf8")
+    command = [args.engine]
+    if args.config:
+        command.extend(["--config", args.config])
+    env = dict(os.environ, LAPLACE_DATA=str(args.root.resolve()))
+    if args.expect_grammars or args.expect_recipes:
+        where = subprocess.run([*command, "--where"], check=True, stdout=subprocess.PIPE,
+                               encoding="utf8", env=env)
+        resolved = json.loads(where.stdout)["resolved"]
+        for name, expected in (("grammars", args.expect_grammars), ("recipes", args.expect_recipes)):
+            if expected and not expected.samefile(resolved[name]):
+                raise ValueError(f"Expected {name} at {expected}, engine selected {resolved[name]}")
+
+    # Let the ordinary source declaration select inputs. One invocation owns
+    # source order and continuations. --batch-mb bounds independent file batches.
+    command.extend(["ingest", "--one", "--no-load", "--trunks", "-j", str(args.jobs),
+                    "--batch-mb", str(args.batch_mib)])
+    if args.legacy_without_pdf:
+        command.extend(["-s", args.source, root / "lean"])
+        command.extend(root / p for p in paths if not p.startswith("lean/"))
+    else:
+        command.append(args.source)
+    run = subprocess.run(command, encoding="utf-8", capture_output=True, env=env)
+    if run.returncode:
+        raise RuntimeError(f"Failed at {args.source}\n{run.stdout[-700:]}\n{run.stderr[-700:]}")
+    return run.stdout + "\n" + run.stderr
 
 
 def main():
@@ -82,6 +84,8 @@ def main():
     parser.add_argument("--root", type=Path, default=os.environ.get("LAPLACE_DATA"))
     parser.add_argument("--engine", default="laplace")
     parser.add_argument("--config")
+    parser.add_argument("--expect-grammars", type=Path)
+    parser.add_argument("--expect-recipes", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--read-log", type=Path, help="Check a completed --trunks log against all original source checksums")
     parser.add_argument("--jobs", type=int, default=4)
@@ -91,47 +95,32 @@ def main():
     if not args.root or args.batch_mib < 1 or args.jobs < 1:
         parser.error("supply --root, positive --jobs and positive --batch-mib")
     root, paths = manifest(args.root.resolve(), args.source, include_pdf=not args.legacy_without_pdf)
-    command = [args.engine]
-    if args.config:
-        command.extend(["--config", args.config])
-    command.extend(["ingest", "--no-load", "--trunks", "-j", str(args.jobs), "-s", args.source])
+    if args.read_log and (args.config or args.expect_grammars or args.expect_recipes):
+        parser.error("an existing log cannot establish the engine's current configuration")
+    output = read_source(args, root, paths)
+    verify_inputs(root, paths, args.jobs)
     roots = {}
     relations = Counter()
-    observations = 0
-    def readings():
-        groups = batches(root, paths, args.batch_mib << 20, args.jobs)
-        if args.read_log:
-            # Consume the generator to verify every source hash even when
-            # reusing an existing native --trunks run.
-            for _ in groups:
-                pass
-            yield args.read_log, args.read_log.read_text(encoding="utf8")
-            return
-        for group in groups:
-            run = subprocess.run([*command, *group], encoding="utf-8", capture_output=True)
-            if run.returncode:
-                raise RuntimeError(f"Failed at {group[0]}\n{run.stdout[-700:]}\n{run.stderr[-700:]}")
-            yield group[0], run.stdout + "\n" + run.stderr
-
-    for origin, output in readings():
-        counts = re.search(r"([\d,]+) claims said by records", output)
-        if (not counts or "mismatched 0" not in output
-                or "unresolved obligations: 0 " not in output):
-            raise RuntimeError(f"Failed at {origin}\n{output[-700:]}")
-        observations += int(counts[1].replace(",", ""))
-        for relation, count in re.findall(r'^[ \t]+\S+[ \t]+relation "([^"]+)"[^\n]*?[ \t]+([\d,]+)$', output, re.M):
-            relations[relation] += int(count.replace(",", ""))
-        for digest, file in re.findall(r"^  trunk ([a-f0-9]{32})  (.*)$", output, re.M):
-            path = Path(file).relative_to(root).as_posix()
-            if path not in paths or path in roots:
-                raise ValueError(f"Unexpected or repeated input {path}")
-            roots[path] = digest
-        print(f"{len(roots)}/{len(paths)} files, {observations} observations", flush=True)
+    counts = re.findall(r"([\d,]+) claims said by records", output)
+    mismatches = re.findall(r"^== decomposition: .*?mismatched (\d+)\b", output, re.M)
+    omissions = re.findall(r"^== unresolved obligations: ([\d,]+) ", output, re.M)
+    if len(counts) != 1 or mismatches != ["0"] or omissions != ["0"]:
+        raise RuntimeError(f"Incomplete reading for {args.source}, claims {counts}, "
+                           f"mismatches {mismatches}, unresolved {omissions}")
+    observations = int(counts[0].replace(",", ""))
+    for relation, count in re.findall(r'^[ \t]+\S+[ \t]+relation "([^"]+)"[^\n]*?[ \t]+([\d,]+)$', output, re.M):
+        relations[relation] += int(count.replace(",", ""))
+    for digest, file in re.findall(r"^  trunk ([a-f0-9]{32})  (.*)$", output, re.M):
+        path = Path(file).relative_to(root).as_posix()
+        if path not in paths or path in roots:
+            raise ValueError(f"Unexpected or repeated input {path}")
+        roots[path] = digest
     if roots.keys() != paths.keys():
         raise ValueError(f"Missing inputs {sorted(paths.keys() - roots.keys())[:5]}")
     result = dict(source=args.source, observations=observations, relations=relations,
                   files=[[p, paths[p], roots[p]] for p in paths])
     args.output.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    print(f"{len(roots)} files, {observations} observations")
 
 
 if __name__ == "__main__":

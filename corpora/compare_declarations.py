@@ -2,6 +2,7 @@
 import argparse
 from collections import defaultdict
 from contextlib import closing
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -25,12 +26,12 @@ def locations(readings, verification, export, files):
             if kind == "file":
                 at, run, file_id, body = parts
                 for i in range(int(at)-1, int(at)-1+int(run)):
-                    path, _, expected = inventory["files"][i]
+                    path, sha256, expected = inventory["files"][i]
                     if path in files:
                         if body != expected or path in selected:
                             raise ValueError(f"Unexpected file placement {path}")
                         wanted.add(body)
-                        selected[path] = dict(file=file_id, body=body, ordinal=i+1)
+                        selected[path] = dict(file=file_id, body=body, ordinal=i+1, sha256=sha256)
             elif kind == "place":
                 body, path, run, claim = parts
                 if body in wanted:
@@ -38,6 +39,40 @@ def locations(readings, verification, export, files):
     if set(selected) != set(files) or not all(v["body"] in claims for v in selected.values()):
         raise ValueError("Missing file or placements")
     return report["witness"], selected, claims
+
+
+def outline(client, entry, placements, triples, labels):
+    """Check the reader against the original digest and ordered substrate placements."""
+    relations = ["imported module", "declared namespace", "declares constructor",
+                 "declaration signature", "contains sorry placeholder"]
+    result = client.call("file_outline", dict(file=entry["file"], include_text=True, relations=relations))
+    if result.get("truncated") or len(result["files"]) != 1:
+        raise ValueError(f"Expected a complete file outline for {entry['file']}")
+    file = result["files"][0]
+    source = file["text"].encode("utf8")
+    if (file["file"] != entry["file"] or len(source) != file["bytes"]
+            or hashlib.sha256(source).hexdigest() != entry["sha256"]):
+        raise ValueError(f"Original source differs at {entry['file']}")
+    expected, declarations = [], []
+    for path, run, claim in sorted(placements, key=lambda row: tuple(map(int, row[0].split(".")))):
+        subject, predicate, value = triples[claim]
+        if labels[predicate] in relations:
+            expected.extend([(claim, subject, predicate, value, labels[predicate])] * run)
+        elif labels[predicate] == "declared identifier":
+            declarations.extend([(claim, subject)] * run)
+    actual = [(r["claim"], r["subject"], r["predicate"], r["object"], r["relation"])
+              for r in file["readings"]]
+    if actual != expected or declarations != [(d["claim"], d["subject"]) for d in file["declarations"]]:
+        raise ValueError(f"Outline disagrees with occurrence order at {entry['file']}")
+    locations = defaultdict(list)
+    for decl in file["declarations"]:
+        start, end = decl["byte_start"], decl["byte_end"]
+        if not (0 <= start < end <= len(source) and decl["name"].encode() in source[start:end]
+                and source.count(b"\n", 0, start) < decl["line"] <= source.count(b"\n", 0, end)+1):
+            raise ValueError(f"Declaration outside source at {decl['claim']}")
+        locations[decl["subject"]].append({k: decl[k] for k in ("syntax", "line", "byte_start", "byte_end")})
+    entry.update(bytes=len(source), readings=file["readings"])
+    return locations
 
 
 def compare(client, witness, selected, claims, left, right):
@@ -54,10 +89,10 @@ def compare(client, witness, selected, claims, left, right):
     triples = defaultdict(list)
     for vertex in read("constituents", ids):
         triples[vertex["entity"]].append((vertex["ordinal"], vertex["run_length"], vertex["child"]))
-    testimony = {r["claim"] for r in read("attested_series", ids)
+    testimony = {r["claim"]: r for r in read("attested_series", ids)
                  if r["trunk"] == witness and r["witness"] and r["games"] > 0}
-    standings = {r["claim"] for r in read("standings", ids) if r["matches"] > 0}
-    if ids != testimony or ids != standings or triples.keys() != ids:
+    standings = {r["claim"]: r for r in read("standings", ids) if r["matches"] > 0}
+    if ids != testimony.keys() or ids != standings.keys() or triples.keys() != ids:
         raise ValueError("Missing testimony, consensus or path for selected occurrences")
     ordered = {}
     for claim, parts in triples.items():
@@ -67,6 +102,7 @@ def compare(client, witness, selected, claims, left, right):
     labels = {r["entity"]: r["content"] for r in read("text_batch", (p for _, p, _ in ordered.values()))}
     names = defaultdict(list)
     for file, entry in selected.items():
+        positions = outline(client, entry, claims[entry["body"]], ordered, labels)
         subjects = defaultdict(dict)
         for path, run, claim in claims[entry["body"]]:
             subject, predicate, value = ordered[claim]
@@ -79,7 +115,8 @@ def compare(client, witness, selected, claims, left, right):
             prop["placements"].append(dict(path=path, run=run))
         for subject, roles in subjects.items():
             if "declared identifier" in roles:
-                names[roles["declared identifier"]["value"]].append(dict(path=file, subject=subject, roles=roles))
+                names[roles["declared identifier"]["value"]].append(dict(
+                    path=file, subject=subject, locations=positions[subject], roles=roles))
 
     matches = {key:items for key, items in names.items()
                if any(i["path"] in left for i in items) and any(i["path"] in right for i in items)}
@@ -94,7 +131,9 @@ def compare(client, witness, selected, claims, left, right):
                     return a["roles"][role]["value"] == b["roles"][role]["value"]
                 pairs.append(dict(name=names_text[key], name_id=key, same_signature=equal("declaration signature"),
                                   same_body=equal("implemented by"), left=a, right=b))
-    return dict(witness=witness, files=selected, verified_claims=len(ids), pairs=pairs)
+    evidence = {claim: dict(parts=ordered[claim], series=testimony[claim], consensus=standings[claim])
+                for claim in sorted(ids)}
+    return dict(witness=witness, files=selected, verified_claims=len(ids), pairs=pairs, evidence=evidence)
 
 
 def main():

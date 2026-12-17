@@ -6,7 +6,7 @@
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 WITH roles AS MATERIALIZED (
     SELECT label,laplace_text_id(label) AS predicate FROM unnest(ARRAY[
-      'imported module','declared namespace','declared identifier','declaration signature',
+      'imported module','declared namespace','declared identifier','declares constructor','declaration signature',
       'implemented by','contains sorry placeholder','defines label','references label',
       'section heading','formula','cites','bibliography label'
     ]) label

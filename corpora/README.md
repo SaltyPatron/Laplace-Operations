@@ -14,17 +14,31 @@ laplace ingest alpoge-rh-2026 openai-erh-2026
 
 The two edition recipes require Unicode. ISO, OpenMath and the notation mapping are separate witnesses. To examine the effect of the mathematical vocabulary, take the initial measurements before running `laplace ingest openmath latex-math`. Use `--one` only when prerequisites are already admitted. On a pre-staged desktop, `python corpora/alpoge.py --offline --root "$env:LAPLACE_DATA"` and `python corpora/riemann.py --offline --root "$env:LAPLACE_DATA"` verify the local inputs. The Linux grammar build accepts a pinned local wheel via `LAPLACE_PDFIUM_WHEEL` and installs the PDF reader with its notices.
 
-Use `riemann_roots.py` to compare the selected source bytes with their manifests and independently recompose the ordered file contents. `verify_riemann.py` compares those results and observation totals with the published graph and verifies the original syntax of the entry file. A successful comparison establishes what was recorded. It supplies no Lean kernel verdict.
+Capture the native file trunks during admission. Reuse the completed log to compare the source bytes with their manifests. `verify_riemann.py` compares those roots and observation totals with the published graph and verifies the original syntax of the entry file. A successful comparison establishes what was recorded. It supplies no Lean kernel verdict.
 
 ```powershell
 $source = 'openai-erh-2026'  # or alpoge-rh-2026
 laplace ingest --plan $source
-laplace ingest --one --batch-mb 18 $source
-python riemann_roots.py $source --output "$env:LAPLACE_WORK/$source.json"
-python verify_riemann.py $source --host HART-DESKTOP --roots "$env:LAPLACE_WORK/$source.json"
+laplace ingest --one --trunks --batch-mb 18 $source *> "$env:LAPLACE_WORK/$source.log"
+if ($LASTEXITCODE) { throw "Admission failed for $source" }
+python corpora/riemann_roots.py $source --read-log "$env:LAPLACE_WORK/$source.log" --output "$env:LAPLACE_WORK/$source.json"
+python corpora/verify_riemann.py $source --host HART-DESKTOP --roots "$env:LAPLACE_WORK/$source.json"
 ```
 
-The Lean recipe retains identifier occurrences in ordered syntax. A declaration can attest its name, signature, body and explicit placeholder. Resolve dependencies with evidence from the Lean environment. The same spelling can refer to different declarations. The earlier recipe also emitted `referenced identifier` for lexical occurrences. A changed recipe can change the source trunk for identical files. Installing the recipe leaves previously published witnesses intact. Check for an existing reading before registering a changed trunk as another witness.
+For a new decomposition without admission, omit `--read-log`. The tool invokes the named source once and passes the batch size to the native reader. When comparing a build with an installed release, specify `--engine`, `--expect-grammars` and `--expect-recipes` so a different client configuration is detected before parsing.
+
+The Lean recipe retains identifier occurrences in ordered syntax. It assigns declaration names, signatures, implementations, inductive constructor names and explicit placeholders. A named argument within parentheses can contain `:=`. Equation bodies can begin with patterns. Resolve dependencies with evidence from the Lean environment. The same spelling can refer to different declarations. The earlier recipe also emitted `referenced identifier` for lexical occurrences. A changed recipe can change the source trunk for identical files. Installing the recipe leaves previously published witnesses intact. Check for an existing reading before registering a changed trunk as another witness.
+
+## Inspecting a reading
+
+MCP `file_outline` accepts a file handle or path suffix. For a declaration outline, pass `relations` as `["imported module", "declared namespace", "declaration signature", "declares constructor"]`. For manuscript references use `["defines label", "references label", "cites"]`. Each returned reading identifies the claim and its three constituents. The occurrence number is the one-based order among the file's claims before selection. Source byte offsets are zero-based and exclude the end. The optional `include_text` field returns the original text. `compare_declarations.py` checks it against each file digest and checks the selected triples against the recorded placements.
+
+To inspect a subject, its claim and an enclosing record together, pass their IDs in a PostgreSQL array. The query returns the ordered children with their run counts, direct testimony with registration, the projected series and any consensus row. A projected series can exist without a direct vote on the enclosing record. One witness can contribute many occurrences.
+
+```powershell
+$ids = "{$subject,$claim,$record}"
+psql -XwqAt -h HART-DESKTOP -d laplace -v ids=$ids -f corpora/inspect_evidence.sql
+```
 
 Current inventories include the November PDF note and December PDF manuscript. Pass --legacy-without-pdf when verifying or rendering older receipts that omit those files. For an existing native run, give riemann_roots.py the completed --trunks log with --read-log. It checks every input checksum and requires an exact one-to-one correspondence of paths before accepting roots.
 
