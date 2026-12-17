@@ -2,7 +2,7 @@
 # The machine Laplace runs on, declared once and converged: the one step that needs root (Operations: Setup, Database).
 #
 #   sudo ./setup.sh            everything below, in order; each part looks at the state and makes only what is missing
-#   sudo ./setup.sh access     one part, or several: volumes | packages | rights | kernel | deps | cluster | settings | access |
+#   sudo ./setup.sh access     one part, or several: volumes | packages | rights | kernel | swap | deps | cluster | settings | access |
 #                              appdb | backup | site | runtime | modular | restart-controller | agents | shared | locks | logging | idlestop | report
 #   sudo ./setup.sh machine    public declaration permissions only; no packages, database or service changes
 #   sudo ./setup.sh secrets-client  verify host-local app DB credentials and sync consumer .pgpass files; install timer
@@ -279,6 +279,52 @@ kernel()( part kernel
   sysctl -q -p /etc/sysctl.d/60-laplace.conf; say "vm.nr_hugepages" "$want (the server needs $need)   reserved now: $(awk '/HugePages_Total/{print $2}' /proc/meminfo)"
   say "huge page access" "$PG_OS_USER via OS group $group"
 )
+swap(){ part swap
+  # Small hosting VMs (< 8 GiB RAM) with zero swap deadlock tailscaled/sshd/cloudflared
+  # under transient ingest or .NET GC spikes. Provision an idempotent swapfile when
+  # explicitly invoked (or declared via LAPLACE_SWAP_GB) without touching larger hosts.
+  local mem_kb swap_kb size_gb target free_kb
+  mem_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+  swap_kb=$(awk '/^SwapTotal:/{print $2}' /proc/meminfo)
+  size_gb=${LAPLACE_SWAP_GB:-4}
+  if ! [[ "$size_gb" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Invalid LAPLACE_SWAP_GB: $size_gb" >&2; return 1
+  fi
+  if (( swap_kb >= size_gb * 1024 * 1024 * 9 / 10 )); then
+    say "swap" "already active ($((swap_kb / 1024)) MiB)"
+    return 0
+  fi
+  if [[ -z "${LAPLACE_SWAP_GB:-}" ]] && (( mem_kb >= 8388608 )); then
+    say "swap" "skipped (host has $((mem_kb / 1024)) MiB RAM; set LAPLACE_SWAP_GB to force)"
+    return 0
+  fi
+  if [[ -n "${LAPLACE_SWAPFILE:-}" ]]; then
+    target=$LAPLACE_SWAPFILE
+  elif mountpoint -q /data 2>/dev/null; then
+    target=/data/swapfile
+  else
+    target=/swapfile
+  fi
+  free_kb=$(df -Pk "$(dirname "$target")" | awk 'NR==2{print $4}')
+  if (( free_kb < (size_gb + 4) * 1024 * 1024 )); then
+    echo "Insufficient free space at $(dirname "$target") for ${size_gb}G swapfile" >&2; return 1
+  fi
+  if [[ ! -f "$target" ]]; then
+    if ! fallocate -l "${size_gb}G" "$target" 2>/dev/null; then
+      dd if=/dev/zero of="$target" bs=1M count=$((size_gb * 1024)) status=none
+    fi
+    chmod 600 "$target"
+    mkswap "$target" >/dev/null
+  else
+    chmod 600 "$target"
+    swapon --show=NAME --noheadings | grep -Fxq "$target" || mkswap "$target" >/dev/null
+  fi
+  swapon --show=NAME --noheadings | grep -Fxq "$target" || swapon "$target"
+  grep -Fq "$target none swap" /etc/fstab || printf '%s none swap sw 0 0\n' "$target" >> /etc/fstab
+  printf 'vm.swappiness = 10\n' > /etc/sysctl.d/61-laplace-swap.conf
+  sysctl -q -p /etc/sysctl.d/61-laplace-swap.conf
+  say "swap" "active at $target (${size_gb}G, vm.swappiness=10)"
+}
 deps(){ part dependencies
   set +u; . /opt/intel/oneapi/setvars.sh >/dev/null 2>&1 || true; set -u
   # ICU 78 is a release, not a build: unicode-org's Linux binaries, unpacked under $LAPLACE_ICU_DIR (lib, include)
