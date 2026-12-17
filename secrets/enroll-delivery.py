@@ -1,4 +1,4 @@
-"""Install public verifier grants from an authenticated OpenBao administrator session."""
+"""Install public verifier grants and bind an existing delivery grant to GitHub Actions."""
 import argparse
 import datetime as dt
 import json
@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import uuid
 
 
 SITES = {
@@ -49,8 +50,10 @@ print(json.dumps(previous))
 """
 
 
-def policy(site, change=None):
+def policy(site, change=None, *, github=False):
     host, target = SITES[site]
+    if github:
+        target = target.removesuffix(".json") + ".github.json"
     command = ["python3", "-B", "-c", INSTALL, host, target]
     if site == "production":
         command = ["sudo", "-n", *command]
@@ -62,16 +65,45 @@ def policy(site, change=None):
     return json.loads(result.stdout)
 
 
+def bind_github(site):
+    # The binding has no authority of its own. Both verifiers also read the
+    # original grant on every use, so withdrawal and expiry stay effective.
+    source = json.loads(policy(site))
+    if (source["environment"] != site or source["role"] != f"laplace-{site}-verify" or
+            source["audience"] != f"urn:laplace:{site}:verification"):
+        raise ValueError("Unexpected delivery policy")
+    grants = [g for g in source["grants"] if g["owner"] == "Laplace-Operations"
+              and g["workspace"] == "deployment-verification" and g["purpose"] == "deployment verification"
+              and g["scopes"] == ["runtime.read"]]
+    if len(grants) != 1 or grants[0]["enabled"] is not True or (
+            dt.datetime.fromisoformat(grants[0]["expiresAt"]) <= dt.datetime.now(dt.timezone.utc)):
+        raise ValueError("One active delivery principal is required")
+    binding = dict(environment=site, principalId=str(uuid.UUID(grants[0]["principalId"])),
+                   repository="SaltyPatron/Laplace", repositoryId="1246058537", repositoryOwnerId="259472962")
+    before = policy(site, github=True)
+    if before and json.loads(before) != binding:
+        raise ValueError("A different GitHub delivery binding already exists")
+    expected = json.dumps(binding, indent=2) + "\n"
+    if policy(site, dict(before=before, after=expected), github=True) != expected:
+        raise RuntimeError("Installed GitHub binding differs")
+    print(site, "GitHub delivery binding read back", "unchanged" if before == expected else "installed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("site", choices=SITES)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--expires", type=dt.datetime.fromisoformat)
     action.add_argument("--revoke")
+    action.add_argument("--bind-github", action="store_true",
+                        help="Bind a previously enrolled delivery principal to its GitHub Actions jobs")
     parser.add_argument("--reactivate", action="store_true")
     args = parser.parse_args()
     if args.reactivate and not args.expires:
         parser.error("Reactivation requires a new grant expiry")
+    if args.bind_github:
+        bind_github(args.site)
+        return
     if os.environ.get("BAO_ADDR", "").rstrip("/") != "https://openbao.hartonomous.com":
         parser.error("Select the installation's OpenBao administrator session")
     previous = policy(args.site)

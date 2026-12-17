@@ -4,6 +4,19 @@ Use a distinct OpenBao identity for each verification workload and a unique envi
 
 ## GitHub delivery and installed verification
 
+Staging and production use GitHub Actions OIDC directly for delivery. From the installation administrator's checkout, bind each existing delivery principal once. Both runners need Python with PyJWT and its RSA support (`python3-jwt` and `python3-cryptography` on Ubuntu).
+
+```sh
+python3 secrets/enroll-delivery.py staging --bind-github
+python3 secrets/enroll-delivery.py production --bind-github
+```
+
+The installer reads the existing protected `workloads.json` and writes the public repository identifiers, environment and principal ID beside it in `workloads.github.json`. It requires one enabled, unexpired delivery grant. Repeating the command checks the same binding. It leaves the grant, expiration and principal unchanged.
+
+The runner verifies a short-lived GitHub signature and job claims before publication. The installed API checks the signature and claims independently. Both require the environment audience and subject, repository name and immutable IDs, a self-hosted runner, a push or manual dispatch on main, and the delivery or product operator workflow on main. Each API request rechecks the original grant for `runtime.read` in `deployment-verification`. A disabled or expired grant denies access. The direct path never exchanges the job token for a vault session. An invalid binding or token fails verification. Removing the binding withdraws direct trust and returns the runner to the enrolled OpenBao exchange.
+
+### Existing grant enrollment and OpenBao exchange
+
 From an authenticated OpenBao administrator session with installation SSH access, set `BAO_ADDR` to the installation HTTPS origin and `EXPIRY` to the approved UTC end of the grant. Confirm that the deployment-verification workspace is present on each target. Run these commands at enrollment and when renewing the grant.
 
 ```sh
@@ -13,7 +26,7 @@ python3 secrets/enroll-delivery.py production --expires "$EXPIRY"
 
 The installer binds each environment to its own OpenBao entity and GitHub OIDC audience. It checks the repository and owner IDs, main ref, workflow, environment, event and self-hosted runner claim. It installs only public grant data in `/repos/installation/laplace/workloads.json` on staging and `/etc/laplace/workloads.json` on production, then reads it back. The runner and API need read access. Repeating enrollment preserves the principal ID.
 
-Delivery and the operator's installed verification job use their own GitHub identity to obtain a two-minute OpenBao login, request a signed ten-minute assertion and revoke the login. Only the assertion is passed to the installed client verifier. The grant permits `runtime.read` in deployment-verification. Jobs reject a supplied API key or verification token in this mode. The API checks the signed assertion against its local policy. A successful preflight checks credential issuance. The installed readback checks API acceptance.
+On hosts without the direct binding, delivery and the operator's installed verification job use their own GitHub identity to obtain a two-minute OpenBao login, request a signed ten-minute assertion and revoke the login. Only the assertion is passed to the installed client verifier. Both delivery modes reject a supplied API key or verification token. The installed readback checks API acceptance.
 
 To disable a grant use `python3 secrets/enroll-delivery.py "$SITE" --revoke "$PRINCIPAL_ID"`. Re-enrollment of a disabled principal requires explicit reactivation.
 
