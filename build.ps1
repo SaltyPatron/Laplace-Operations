@@ -3,7 +3,7 @@
   Build Laplace on Windows: Laplace-Native once, installed as the CMake package LaplaceNative, then the extension and
   the engine against it (build.sh, native-package.sh).
     pwsh -File build.ps1            build both
-    pwsh -File build.ps1 install    also install the extension into PostgreSQL's directories, by rename
+    pwsh -File build.ps1 install    include external grammars and install the extension into PostgreSQL's directories, by rename
   The builds run in the developer shell (LAPLACE_DEVSHELL) under the floating-point contract (toolchain\laplace.cmake,
   LAPLACE_MATH). A build tree keeps the flags it was configured with, so one made under another contract is made fresh.
 #>
@@ -11,27 +11,33 @@ param([string]$Step = '', [switch]$ExtensionOnly, [switch]$EngineOnly)
 $ErrorActionPreference = 'Stop'
 if ($EngineOnly -and ($ExtensionOnly -or $Step)) { throw 'EngineOnly builds the Engine and its Native dependencies.' }
 . "$PSScriptRoot\laplace.env.ps1"
-# the developer shell, unless it is already loaded: icx alone on the PATH is not it (laplace.env.ps1 puts oneAPI's bin
-# there for the engine's run-time DLLs); the MSVC environment (vcvars sets VSCMD_VER) is what a link needs
-if (-not ($env:VSCMD_VER -and (Get-Command icx.exe -ErrorAction SilentlyContinue)) -and (Test-Path $env:LAPLACE_DEVSHELL)) { . $env:LAPLACE_DEVSHELL *> $null }
+# The shell reuses loaded MSVC/oneAPI environments and resolves the build tools,
+# including Python, even when invoked from a Visual Studio terminal.
+if (Test-Path $env:LAPLACE_DEVSHELL) { . $env:LAPLACE_DEVSHELL *> $null }
 if (-not ($env:VSCMD_VER -and (Get-Command icx.exe -ErrorAction SilentlyContinue))) { Write-Error "no developer shell: $env:LAPLACE_DEVSHELL (LAPLACE_DEVSHELL) must provide icx and the MSVC environment"; exit 1 }
 $contract = ((Get-Content (Join-Path $PSScriptRoot 'toolchain\determinism.tsv') | Where-Object { $_ -match '^[a-z]' }) -join "`n")
 $env:PATH = "$env:LAPLACE_PG_DIR\bin;$env:LAPLACE_ICU_DIR\bin64;$env:PATH"   # libpq and ICU, for the engine when it runs
+
+# Keep source builds and their CTest runs on this Engine's grammar revisions.
+# A deployment needs both sets before any extension files are replaced.
+if (-not $ExtensionOnly) {
+    $engine = Join-Path $env:LAPLACE_SRC 'Laplace-Engine'
+    $definitions = Join-Path $engine 'recipes/formats/grammars'
+    $includeExternal = $Step -eq 'install'
+    if ($includeExternal) {
+        & pwsh -NoProfile -File "$PSScriptRoot/grammars.ps1" status -Directory $env:LAPLACE_GRAMMAR_SRC -EngineRoot $engine
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    }
+    if (Test-Path -LiteralPath $definitions) {
+        & pwsh -NoProfile -File "$PSScriptRoot/installation/build-grammars.ps1" -Source $definitions -Output $env:LAPLACE_GRAMMARS -IncludeExternal:$includeExternal
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    } elseif ($includeExternal) { throw "Missing Engine grammar definitions: $definitions" }
+}
 
 # Laplace-Native once per source revision, installed as the CMake package LaplaceNative (native-package.ps1).
 $nativePrefix = & "$PSScriptRoot\native-package.ps1" (Join-Path $env:LAPLACE_SRC 'Laplace-Native') | Select-Object -Last 1
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $nativeConfig = Join-Path $nativePrefix 'lib\cmake\LaplaceNative'
-
-# Keep source builds and their CTest runs on this Engine's grammar revisions.
-# The modular package has its own staged output and uses the same builder.
-if (-not $ExtensionOnly) {
-    $definitions = Join-Path $env:LAPLACE_SRC 'Laplace-Engine/recipes/formats/grammars'
-    if (Test-Path -LiteralPath $definitions) {
-        & pwsh -NoProfile -File "$PSScriptRoot/installation/build-grammars.ps1" -Source $definitions -Output $env:LAPLACE_GRAMMARS
-        if ($LASTEXITCODE) { exit $LASTEXITCODE }
-    }
-}
 
 $reposToBuild = if ($EngineOnly) { @('Laplace-Engine') } elseif ($ExtensionOnly) { @('Laplace-postgres') } else { @('Laplace-postgres', 'Laplace-Engine') }
 foreach ($r in $reposToBuild) {
@@ -48,6 +54,9 @@ foreach ($r in $reposToBuild) {
 
 function Install-StagedFile([string]$SourcePath, [string]$TargetPath) {
     New-Item -ItemType Directory -Force (Split-Path $TargetPath) | Out-Null
+    # Keep a mapped module in place when the staged generation is byte-identical.
+    if ((Test-Path -LiteralPath $TargetPath -PathType Leaf) -and
+        (Get-FileHash -LiteralPath $SourcePath).Hash -eq (Get-FileHash -LiteralPath $TargetPath).Hash) { return }
     # a displaced file still mapped by a backend cannot be removed or renamed onto: each gets its own stale name, and
     # every stale one that can go, goes
     Get-ChildItem "$TargetPath.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue

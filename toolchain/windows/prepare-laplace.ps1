@@ -10,7 +10,7 @@ if (-not $env:LAPLACE_UCD_ROOT) { $env:LAPLACE_UCD_ROOT = Join-Path $env:LAPLACE
 $manifest = if ($env:LAPLACE_DEPENDENCY_MANIFEST) { $env:LAPLACE_DEPENDENCY_MANIFEST } else { Join-Path $env:ProgramData 'Laplace/dependencies.tsv' }
 [void](New-Item -ItemType Directory -Path (Split-Path $manifest) -Force)
 Copy-Item -LiteralPath "$operations/dependencies.tsv" -Destination $manifest -Force
-$grammarSource = Join-Path $env:LAPLACE_EXTERNAL 'tree-sitter-grammars'
+$grammarSource = $env:LAPLACE_GRAMMAR_SRC
 $grammarArguments = @('fetch','-Directory',$grammarSource)
 if (Test-Path -LiteralPath (Join-Path $LaplaceRoot 'engine/core/grammars/CMakeLists.txt')) {
     $grammarArguments += @('-LaplaceRoot',$LaplaceRoot)
@@ -20,8 +20,7 @@ if (Test-Path -LiteralPath (Join-Path $engine 'grammar-sources.tsv')) { $grammar
 & pwsh -NoProfile -File "$operations/grammars.ps1" @grammarArguments
 if ($LASTEXITCODE) { throw 'Grammar provisioning failed.' }
 if (Test-Path -LiteralPath (Join-Path $engine 'recipes/formats/grammars')) {
-    & "$operations/installation/build-grammars.ps1" -Source $grammarSource -Output $env:LAPLACE_GRAMMARS
-    & "$operations/installation/build-grammars.ps1" -Source (Join-Path $engine 'recipes/formats/grammars') -Output $env:LAPLACE_GRAMMARS
+    & "$operations/installation/build-grammars.ps1" -Source (Join-Path $engine 'recipes/formats/grammars') -Output $env:LAPLACE_GRAMMARS -IncludeExternal
 }
 $unicode = Get-Content -LiteralPath "$operations/toolchain/unicode.lock.json" -Raw | ConvertFrom-Json
 $ucdRoot = [IO.Path]::GetFullPath($env:LAPLACE_UCD_ROOT)

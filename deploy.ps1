@@ -54,15 +54,7 @@ if($Installed){
     return
 }
 $db = if ($env:LAPLACE_CONNINFO -match 'dbname=(\S+)') { $Matches[1] } else { 'default' }
-New-Item -ItemType Directory -Force $env:LAPLACE_LOCKS | Out-Null
-# one deployment per database at a time, whoever runs it: the lock is held open, no sharing, while this runs; the
-# second says so and leaves. Never under an ingest: it rebuilds the program the ingest runs and changes the schema.
-try { $deployLock = [IO.File]::Open((Join-Path $env:LAPLACE_LOCKS "deploy-$db.lock"), 'OpenOrCreate', 'ReadWrite', 'None') }
-catch { "a deployment of $db is already running: this one leaves"; exit 3 }
-$ingest = Join-Path $env:LAPLACE_LOCKS "ingest-$db.lock"
-if (Test-Path $ingest) { try { ([IO.File]::Open($ingest, 'Open', 'ReadWrite', 'None')).Close() } catch { "an ingest of $db is running: this deployment leaves; run it again when the ingest is done"; exit 3 } }
-
-$env:PATH = "$env:LAPLACE_BUILD\Laplace-Engine\icx-release;$env:LAPLACE_PG_DIR\bin;$env:LAPLACE_ICU_DIR\bin64;$env:PATH"
+$engineExe = Join-Path $env:LAPLACE_BUILD 'Laplace-Engine\icx-release\laplace.exe'
 $psql = Join-Path $env:LAPLACE_PG_DIR 'bin\psql.exe'
 # Refuse missing artifacts before changing the database, including an explicit drop.
 $flags = if ($env:LAPLACE_FLAGS) { $env:LAPLACE_FLAGS } else { $env:LAPLACE_TIER0 -replace '\.bin$', '.flags' }
@@ -71,14 +63,9 @@ foreach ($artifact in @($env:LAPLACE_TIER0, $flags, "$flags.layout", $env:LAPLAC
         throw "missing deployment artifact: $artifact; prepare or install the perf-caches separately (README.md)"
     }
 }
-# deploy.ps1 drop: the database dropped and made again, empty, by the role, which may drop databases (the cluster
-# itself is setup.ps1 drop's, run by a person)
-if ($Drop -eq 'drop') {
-    if (-not $db -or $db -eq 'postgres' -or $db -eq 'default') { "deploy.ps1 drop: LAPLACE_CONNINFO names no database of Laplace's"; exit 2 }
-    & $psql -X ($env:LAPLACE_CONNINFO -replace 'dbname=\S+', 'dbname=postgres') -v ON_ERROR_STOP=1 -qc "DROP DATABASE IF EXISTS `"$db`" WITH (FORCE)"
-    if ($LASTEXITCODE) { exit 1 }
-    "=== $db dropped: it is made again below"
-}
+# deploy.ps1 drop: validate the target before building. Recreate only after the build and cache checks pass.
+if ($Drop -and $Drop -ne 'drop') { throw 'Deployment accepts only an explicit drop or no drop.' }
+if ($Drop -eq 'drop' -and (-not $db -or $db -in 'postgres','default','template0','template1')) { throw 'No application database selected for drop.' }
 $log = Join-Path $env:LAPLACE_WORK ("logs\deploy\{0:yyyyMMddTHHmmssZ}" -f (Get-Date).ToUniversalTime()); New-Item -ItemType Directory -Force $log | Out-Null
 function Step([string]$name, [scriptblock]$body) {
     ''; "=== $name   {0:HH:mm:ss}" -f (Get-Date).ToUniversalTime()
@@ -87,15 +74,38 @@ function Step([string]$name, [scriptblock]$body) {
     if ($LASTEXITCODE) { "=== $name did not finish; what it said is in $log\$name.log"; exit 1 }
 }
 
-Step tune-pg  { & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'tune-pg.ps1') }       # the server's settings: apply, reload, check. a drift fails the deploy
-Step build    { & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1') install }
-Step pg-paths { & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'installation\Reset-PgExtensionPaths.ps1') -Database $db }
-Step highway-fingerprint { & laplace.exe highway --fingerprint }
-Step grammars { & 'C:\Program Files\Git\bin\bash.exe' (Join-Path $env:LAPLACE_SRC 'Laplace-Engine\tools\build_grammars.sh') $env:LAPLACE_GRAMMAR_SRC $env:LAPLACE_GRAMMARS }
-Step deploy   { & laplace.exe deploy --configure-server-cache }
-if (Test-Path -LiteralPath $subSchema) {
-    Step substrate-schema { & $psql -X -w $env:LAPLACE_CONNINFO -v ON_ERROR_STOP=1 -1 -q -f (Join-Path $subSchema '10_substrate.sql') -f (Join-Path $subSchema '20_substrate_grants.sql') }
+# The build tree and server extension are shared across databases. Coordinate
+# with setup and installed deployments under the same Windows storage lock.
+. "$PSScriptRoot/installation/storage.ps1"
+function Enter-DatabaseLock {
+    try { [IO.File]::Open((Join-Path $env:LAPLACE_LOCKS "ingest-$db.lock"), 'OpenOrCreate', 'ReadWrite', 'None') }
+    catch [IO.IOException] { "An ingest of $db is running." | Write-Warning; exit 3 }
 }
-Step status   { & laplace.exe status }
-$deployLock.Close()
+New-Item -ItemType Directory -Force $env:LAPLACE_LOCKS | Out-Null
+$operation = Enter-DesktopStorageOperation
+$databaseLock = $null
+try {
+    # The tuner checks this lock itself before any restart. After tuning,
+    # exclude new ingests for the entire build, migration and readback.
+    (Enter-DatabaseLock).Dispose()
+    Step tune-pg  { & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'tune-pg.ps1') }       # the server's settings: apply, reload, check. a drift fails the deploy
+    $databaseLock = Enter-DatabaseLock
+    Step build    { & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'build.ps1') install }
+    Step highway-fingerprint { & $engineExe highway --fingerprint }
+    if ($Drop -eq 'drop') {
+        Step drop {
+            "SELECT format('DROP DATABASE IF EXISTS %I WITH (FORCE)', :'db')`n\gexec" |
+                & $psql -X -w ($env:LAPLACE_CONNINFO -replace 'dbname=\S+', 'dbname=postgres') -v ON_ERROR_STOP=1 -v "db=$db" -f -
+        }
+    }
+    Step pg-paths { & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'installation\Reset-PgExtensionPaths.ps1') -Database $db }
+    Step deploy   { & $engineExe deploy --configure-server-cache }
+    if (Test-Path -LiteralPath $subSchema) {
+        Step substrate-schema { & $psql -X -w $env:LAPLACE_CONNINFO -v ON_ERROR_STOP=1 -1 -q -f (Join-Path $subSchema '10_substrate.sql') -f (Join-Path $subSchema '20_substrate_grants.sql') }
+    }
+    Step status   { & $engineExe status }
+} finally {
+    if ($databaseLock) { $databaseLock.Dispose() }
+    Close-DesktopStorageOperation $operation
+}
 ''; "=== done   {0:HH:mm:ss}   $log" -f (Get-Date).ToUniversalTime()

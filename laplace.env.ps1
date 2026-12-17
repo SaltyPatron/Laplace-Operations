@@ -9,6 +9,10 @@ function Set-Default([string]$name, [string]$value) { if (-not [Environment]::Ge
 # names another file): the counterpart of /etc/laplace/machine.env and the same format, one NAME=value per line, # for
 # a comment, %NAME% expanded. It is read first, so every tool and service on the machine sees one declaration without
 # anyone's shell environment; a value set in the environment still wins.
+# A retry in the same PowerShell process can inherit the exact pre-SSPI
+# default from setup. Never replace a connection declared in machine.env.
+$inheritedDefault = $env:LAPLACE_CONFIG_SOURCE -and
+    $env:LAPLACE_CONNINFO -ceq "host=$env:LAPLACE_PGHOST port=$env:LAPLACE_PGPORT user=$env:LAPLACE_ROLE dbname=laplace"
 $machineEnv = if ($env:LAPLACE_MACHINE_ENV) { $env:LAPLACE_MACHINE_ENV } else { Join-Path $env:ProgramData 'Laplace\machine.env' }
 if (Test-Path -LiteralPath $machineEnv) {
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -22,6 +26,7 @@ if (Test-Path -LiteralPath $machineEnv) {
             Set-Default $name ([Environment]::ExpandEnvironmentVariables($value))
         } else { throw "Invalid configuration line in $machineEnv" }
     }
+    if ($seen.Contains('LAPLACE_CONNINFO')) { $inheritedDefault = $false }
     $env:LAPLACE_CONFIG_SOURCE = [IO.Path]::GetFullPath($machineEnv)
 } elseif ($env:LAPLACE_MACHINE_ENV) { throw "LAPLACE_MACHINE_ENV does not name a file: $machineEnv" }
 else { $env:LAPLACE_CONFIG_SOURCE = 'defaults' }
@@ -65,7 +70,29 @@ Set-Default LAPLACE_LOCKS   "$env:LAPLACE_WORK\locks"                       # on
 Set-Default LAPLACE_PGHOST  '127.0.0.1'                                     # where this machine's own tools reach the server: loopback (Windows has no socket)
 Set-Default LAPLACE_PGPORT  '5432'                                          # the port the server listens on; the settings, the access rules and the firewall follow it
 Set-Default LAPLACE_PG_LISTEN_ADDRESSES '*'                                # includes interfaces appearing after service startup; pg_hba owns admission
-Set-Default LAPLACE_CONNINFO "host=$env:LAPLACE_PGHOST port=$env:LAPLACE_PGPORT user=$env:LAPLACE_ROLE dbname=laplace"   # libpq form; names the database. hart-server's: host=192.168.1.2 port=5432 user=laplace dbname=laplace sslmode=require
+# Resolve the local operator once for tuning, extension installation, psql and
+# the Engine. setup.ps1 access enrolls this Windows SID and copies the TLS root.
+# Explicit connections, other accounts and other servers keep their own login.
+function Get-LaplaceDefaultConnection {
+    $default = "host=$env:LAPLACE_PGHOST port=$env:LAPLACE_PGPORT user=$env:LAPLACE_ROLE dbname=laplace"
+    if (-not $IsWindows -or $env:LAPLACE_ROLE -cne 'laplace') { return $default }
+    $declaration = Join-Path $PSScriptRoot ('installation/' + $env:COMPUTERNAME.ToLowerInvariant() + '-operator.json')
+    if (-not (Test-Path -LiteralPath $declaration -PathType Leaf)) { return $default }
+    $operator = Get-Content -LiteralPath $declaration -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+    if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $operator.windows_sid) { return $default }
+    $local = @($operator.targets | Where-Object {
+        $_['authentication'] -eq 'sspi' -and $_.host -ieq $env:COMPUTERNAME -and
+        $env:LAPLACE_PGHOST -in $_.hostaddr,$_.host -and $_.port -eq $env:LAPLACE_PGPORT
+    })
+    if (-not $local.Count) { return $default }
+    if ($local.Count -ne 1) { throw 'Ambiguous local PostgreSQL operator target.' }
+    $target = $local[0]
+    $certificate = Join-Path $operator.state ($target.ssh + '-postgresql.crt')
+    if (-not (Test-Path -LiteralPath $certificate -PathType Leaf)) { return $default }
+    $root = $certificate.Replace('\','/').Replace("'", "\'")
+    "host=$($target.host) hostaddr=$($target.hostaddr) port=$($target.port) user=$($operator.role) dbname=laplace sslmode=verify-full sslrootcert='$root' require_auth=sspi"
+}
+if (-not $env:LAPLACE_CONNINFO -or $inheritedDefault) { $env:LAPLACE_CONNINFO = Get-LaplaceDefaultConnection }
 # The deployment target, whose operator holds the role's one password for the whole installation (setup.sh access writes
 # it into every operator's ~/.pgpass there): this machine's role takes it, so one pgpass line reaches both databases
 # and either machine is the other's client. Reached over the operator's SSH key. Unset: this machine makes its own.

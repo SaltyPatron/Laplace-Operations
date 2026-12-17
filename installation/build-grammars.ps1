@@ -1,6 +1,6 @@
 #Requires -Version 7
 param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Output,
-      [string]$BuildDirectory, [string]$ExternalSource,[switch]$Force)
+      [string]$BuildDirectory, [string]$ExternalSource, [switch]$IncludeExternal, [switch]$Force)
 $ErrorActionPreference = 'Stop'
 # Receipts bind source contents, toolchain/options and output contents. File
 # timestamps alone cannot establish that a generated parser or DLL is current.
@@ -46,14 +46,25 @@ function Grammar-Receipt([string]$Path, [string]$Key, [object[]]$Files) {
         [IO.File]::Move($temporary,$Path,$true)
     } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary } }
 }
-$sourceRoot = [IO.Path]::GetFullPath($Source)
+$sourceRoot = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Source))
 $destination = [IO.Path]::GetFullPath($Output)
-if ($destination -eq $sourceRoot -or $destination.StartsWith($sourceRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Grammar output must be outside the source directory.' }
 . "$PSScriptRoot/../toolchain/windows/devshell.ps1"
 if (-not $BuildDirectory) { $BuildDirectory = Join-Path $env:LAPLACE_BUILD 'deps/grammars' }
 $BuildDirectory = [IO.Path]::GetFullPath($BuildDirectory)
-if ($BuildDirectory -eq $sourceRoot -or $BuildDirectory.StartsWith($sourceRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Generated grammar sources must be outside the source directory.'
+if (-not $ExternalSource) { $ExternalSource = $env:LAPLACE_GRAMMAR_SRC }
+$roots = @($sourceRoot)
+if ($IncludeExternal) {
+    $externalRoot = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($ExternalSource))
+    if ($externalRoot -eq $sourceRoot) { throw 'External and Engine grammar roots must differ.' }
+    $roots += $externalRoot
+}
+foreach ($root in $roots) {
+    if (-not (Test-Path -LiteralPath $root -PathType Container)) { throw "Missing grammar source: $root" }
+    foreach ($path in $destination,$BuildDirectory) {
+        if ($path -eq $root -or $path.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Grammar output must be outside the source directory: $root"
+        }
+    }
 }
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
 $generator=(Get-Command tree-sitter.exe -ErrorAction Stop).Source
@@ -62,27 +73,30 @@ $builderHash=(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
 $toolchain=@($builderHash,$generator,(Get-FileHash -LiteralPath $generator).Hash,$compiler,(Get-FileHash -LiteralPath $compiler).Hash,
     $env:INCLUDE,$env:LIB,$env:LIBPATH,$env:VCToolsVersion,$env:WindowsSDKVersion)
 $generatedCount=0; $compiledCount=0; $reusedCount=0
-$parsers = @(Get-ChildItem -LiteralPath $sourceRoot -Filter parser.c -Recurse -File | Where-Object { $_.Directory.Name -eq 'src' -and $_.FullName -notmatch '\\node_modules\\' } | ForEach-Object {
+$parsers = @(Get-ChildItem -LiteralPath $roots -Filter parser.c -Recurse -File | Where-Object { $_.Directory.Name -eq 'src' -and $_.FullName -notmatch '\\node_modules\\' } | ForEach-Object {
     [pscustomobject]@{File=$_;ScannerRoot=$_.DirectoryName;CommonRoot=(Join-Path $_.Directory.Parent.Parent.FullName 'common')}
 })
-$definitions = @(Get-ChildItem -LiteralPath $sourceRoot -Filter grammar.js -Recurse -File | Where-Object { $_.FullName -notmatch '\\node_modules\\' })
-$definitions += @(Get-ChildItem -LiteralPath $sourceRoot -Filter grammar.json -Recurse -File | Where-Object {
+$definitions = @(Get-ChildItem -LiteralPath $roots -Filter grammar.js -Recurse -File | Where-Object { $_.FullName -notmatch '\\node_modules\\' })
+$definitions += @(Get-ChildItem -LiteralPath $roots -Filter grammar.json -Recurse -File | Where-Object {
     $_.Directory.Name -eq 'src' -and $_.FullName -notmatch '\\node_modules\\' -and -not (Test-Path -LiteralPath (Join-Path $_.Directory.Parent.FullName 'grammar.js'))
 })
+$upstreamDefinitions = @()
 foreach ($derivation in Get-ChildItem -LiteralPath $sourceRoot -Filter derivation.json -Recurse -File) {
     $owner = [IO.DirectoryInfo]::new($derivation.DirectoryName)
     while ($owner -and -not (Test-Path -LiteralPath (Join-Path $owner.FullName 'tools/prepare_grammar.py'))) { $owner = $owner.Parent }
-    if (-not $ExternalSource -and $env:LAPLACE_GRAMMAR_SRC) { $ExternalSource = $env:LAPLACE_GRAMMAR_SRC }
-    if (-not $ExternalSource -and $env:LAPLACE_EXTERNAL) { $ExternalSource = Join-Path $env:LAPLACE_EXTERNAL 'tree-sitter-grammars' }
     if (-not $owner -or -not $ExternalSource) { throw 'Grammar derivations require the Engine preparer and declared external sources.' }
     $preparer = Join-Path $owner.FullName 'tools/prepare_grammar.py'
     $prepared = & python $preparer $derivation.FullName $ExternalSource (Join-Path $BuildDirectory 'derived')
     if ($LASTEXITCODE) { throw "Grammar derivation failed: $($derivation.FullName)" }
     $specification = Get-Content -LiteralPath $derivation.FullName -Raw | ConvertFrom-Json
     $definition = if ('grammar' -in $specification.PSObject.Properties.Name) { $specification.grammar } else { 'grammar.js' }
+    # An upstream definition used for a patched provider is an input. Generating
+    # it a second time can publish the unpatched language over the Engine's.
+    $upstreamDefinitions += [IO.Path]::GetFullPath((Join-Path $ExternalSource $specification.source $definition))
     $definitions += Get-Item -LiteralPath (Join-Path $prepared $definition)
 }
 foreach ($definition in $definitions) {
+    if ($definition.FullName -in $upstreamDefinitions) { continue }
     $package = if ($definition.Name -eq 'grammar.json') { $definition.Directory.Parent } else { $definition.Directory }
     if (Test-Path -LiteralPath (Join-Path $package.FullName 'src/parser.c')) { continue }
     $exportReceipt = Join-Path $package.FullName '.laplace-source.json'
@@ -132,11 +146,23 @@ foreach ($definition in $definitions) {
 }
 if (-not $parsers.Count) { throw "No grammar parsers found in $sourceRoot" }
 $built = @()
+if ($IncludeExternal) {
+    # Resolve ownership by export, not by repository name. One upstream
+    # package can contain both an owned language and a distinct sibling (TSX).
+    $externalParsers, $engineParsers = $parsers.Where({
+        $_.ScannerRoot.StartsWith($externalRoot + '\', [StringComparison]::OrdinalIgnoreCase)
+    }, 'Split')
+    $parsers = @($engineParsers) + @($externalParsers)
+}
+$owned = @()
 foreach ($entry in $parsers) {
     $parser = $entry.File
-    $match = [regex]::Match([IO.File]::ReadAllText($parser.FullName), 'TSLanguage\s*\*\s*(tree_sitter_([A-Za-z0-9_]+))\s*\(void\)')
+    $match = [regex]::Match([IO.File]::ReadAllText($parser.FullName), 'TSLanguage\s*\*\s*(tree_sitter_([A-Za-z0-9_]+))\s*\(\s*(?:void)?\s*\)')
     if (-not $match.Success) { throw "No exported language function in $($parser.FullName)" }
     $name = $match.Groups[2].Value
+    if ($IncludeExternal -and $entry -in $externalParsers) {
+        if ($name -in $owned) { continue }
+    } else { $owned += $name }
     $binary = Join-Path $destination "libtree-sitter-$name.dll"
     if ($name -in $built) { throw "Multiple selected parsers export $name" }
     $sources = @($parser.FullName)
@@ -188,7 +214,9 @@ foreach ($entry in $parsers) {
     $built += $name
 }
 $inventory=Join-Path $destination 'grammars.json'
-$json=[ordered]@{ source=$sourceRoot; output=$destination; grammars=$built } | ConvertTo-Json -Depth 3
+$manifest=[ordered]@{ source=$sourceRoot; output=$destination; grammars=$built }
+if ($IncludeExternal) { $manifest.external = $externalRoot }
+$json=$manifest | ConvertTo-Json -Depth 3
 if (-not (Test-Path -LiteralPath $inventory) -or [IO.File]::ReadAllText($inventory).Trim() -ne $json.Trim()) {
     [IO.File]::WriteAllText($inventory,$json+"`n")
 }

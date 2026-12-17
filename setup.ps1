@@ -20,8 +20,8 @@
   What differs from Linux is only what Windows forces: a drive is not made here (no volumes to create, so volumes
   reports the drives and makes the directories); the toolchain is installed by hand or by the manifest (packages says
   what is missing and installs MSYS2's packages); there is no kernel part (huge pages: tune-pg.ps1); the service is a
-  Windows service under NT AUTHORITY\NetworkService; there is no socket, so every local connection is scram on
-  loopback. This machine is one leg of the cross-OS check: a database Linux clients reach over the LAN with TLS, and a
+  Windows service under NT AUTHORITY\NetworkService. Enrolled operators use SSPI with verified TLS on loopback.
+  This machine is one leg of the cross-OS check: a database Linux clients reach over the LAN with TLS, and a
   client of hart-server's database (LAPLACE_CONNINFO), and report tries both.
 
   Policy (Laplace-Operations#2): a service never reads a person's environment; no toolchain on the global PATH (the
@@ -177,14 +177,12 @@ function Exec([string]$exe, [string[]]$arguments) {   # a build step: its output
 function DriveOf([string]$path) { ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($path))).Substring(0, 1).ToUpperInvariant() }
 function MsysPath([string]$path) { '/' + ($path.Substring(0, 1).ToLowerInvariant()) + ($path.Substring(2) -replace '\\', '/') }
 function GitIn([string]$dir) { & git.exe -C $dir @args 2>&1 }   # not named Git: a function would shadow git.exe
-# the developer shell, once, when icx is not already on the PATH: Visual Studio's vcvars64, oneAPI, CMake, the tools
+# The developer shell reuses initialized compilers and refreshes tool selection.
 function DevShell {
     # icx alone on the PATH is not the developer shell (laplace.env.ps1 puts oneAPI's bin there for the engine's run-time
     # DLLs): the MSVC environment, which vcvars marks with VSCMD_VER, is what a build needs
-    if (-not ($env:VSCMD_VER -and (Get-Command icx.exe -ErrorAction SilentlyContinue))) {
-        if (-not (Test-Path $DevShell)) { return $false }
-        . $DevShell *> $null
-    }
+    if (-not (Test-Path $DevShell)) { return $false }
+    . $DevShell *> $null
     # the manifest's build tools first on the PATH, ahead of any same-named program the shell brought (Git's perl, whose
     # modules are Unix's, configured OpenSSL and generated PostgreSQL's headers wrongly)
     foreach ($t in @(Manifest | Where-Object { $_.kind -eq 'tool' -and $_.build -eq 'unpack' })) {
@@ -336,6 +334,13 @@ function packages {
                            'ninja' { & ninja.exe --version } 'git' { (& git.exe --version) -replace '^git version ', '' } 'uv' { (& uv.exe --version) -replace '^uv ', '' } 'meson' { & meson.exe --version }
                            'perl' { (& perl.exe -e 'print $^V') -replace '^v', '' } 'win_bison' { (& win_bison.exe --version | Select-Object -First 1) -replace '^.* ', '' } 'nasm' { (& nasm.exe -v) -replace '^NASM version (\S+).*$', '$1' } }
         if ($t -eq 'cmake' -and [version]($v -replace '-.*$') -lt [version]'3.25') { Say $t "$v at $($c.Source): TOO OLD, 3.25 or newer (4.x for icx 2026)" } else { Say $t "$v   $($c.Source)" }
+    }
+    Attempt 'python' {
+        $interpreter = Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Source
+        if ($interpreter -match '\\Microsoft\\WindowsApps\\') { throw 'Only the Windows Store alias resolved. Check uv python find --offline.' }
+        $version = & $interpreter -I -c 'import sys; print(sys.version.split()[0]); sys.exit(sys.version_info < (3, 9))'
+        if ($LASTEXITCODE -or -not $version) { throw "Grammar preparation needs Python 3.9 or later. Check $interpreter" }
+        Say 'python' "$version   $interpreter"
     }
     $pacman = Join-Path $Msys2 'usr\bin\pacman.exe'
     if (-not (Test-Path $pacman)) { Say 'MSYS2' "not unpacked yet at ${Msys2}: deps unpacks the manifest's msys2 row there, and this part then installs its packages"; return }

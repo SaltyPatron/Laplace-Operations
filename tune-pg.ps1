@@ -22,21 +22,10 @@
   (no io_uring), the server's own log under the work tree (no journal).
 #>
 param([switch]$Check, [switch]$Plan)
-if (-not $env:LAPLACE_PGDATA -or -not $env:LAPLACE_PGPORT) { . "$PSScriptRoot\laplace.env.ps1" }
+if (-not $env:LAPLACE_PGDATA -or -not $env:LAPLACE_PGPORT -or -not $env:LAPLACE_CONNINFO) { . "$PSScriptRoot\laplace.env.ps1" }
 $TunePsqlExe = Join-Path $env:LAPLACE_PG_DIR 'bin\psql.exe'
 $TuneConn = $env:LAPLACE_CONNINFO -replace 'dbname=\S+', 'dbname=postgres'
 if ($TuneConn -notmatch 'dbname=') { $TuneConn += ' dbname=postgres' }
-$TuneOperatorJson = Join-Path $PSScriptRoot ("installation\" + $env:COMPUTERNAME.ToLowerInvariant() + "-operator.json")
-if ((-not $env:LAPLACE_CONNINFO -or $env:LAPLACE_CONNINFO -eq "host=$env:LAPLACE_PGHOST port=$env:LAPLACE_PGPORT user=$env:LAPLACE_ROLE dbname=laplace") -and (Test-Path -LiteralPath $TuneOperatorJson)) {
-    try {
-        $op = Get-Content -LiteralPath $TuneOperatorJson -Raw | ConvertFrom-Json
-        $localTarget = @($op.targets | Where-Object { $_.authentication -eq 'sspi' -and $_.host -ieq $env:COMPUTERNAME }) | Select-Object -First 1
-        $rootCert = (Join-Path $op.state ($env:COMPUTERNAME.ToLowerInvariant() + "-postgresql.crt")) -replace '\\', '/'
-        if ($localTarget -and (Test-Path -LiteralPath $rootCert)) {
-            $TuneConn = "host=$($localTarget.host) hostaddr=$($localTarget.hostaddr) port=$($localTarget.port) dbname=postgres user=$($op.role) sslmode=verify-full sslrootcert=$rootCert require_auth=sspi"
-        }
-    } catch { }
-}
 $TuneProfile = if ($env:LAPLACE_PG_PROFILE) { $env:LAPLACE_PG_PROFILE } else { 'substrate' }
 if ($TuneProfile -eq 'knowledge') { $TuneProfile = 'substrate' }
 if ($TuneProfile -notin 'substrate', 'app') { throw "tune-pg: LAPLACE_PG_PROFILE is substrate or app, not '$TuneProfile'" }

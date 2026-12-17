@@ -23,19 +23,7 @@ if (-not (Test-Path -LiteralPath $psql -PathType Leaf)) {
     throw "Reset-PgExtensionPaths: psql.exe not found at $psql"
 }
 
-$defaultConn = "host=$env:LAPLACE_PGHOST port=$env:LAPLACE_PGPORT user=$env:LAPLACE_ROLE dbname=laplace"
 $baseConn = if ($ConnInfo) { $ConnInfo } else { $env:LAPLACE_CONNINFO }
-$operatorJson = Join-Path $PSScriptRoot ($env:COMPUTERNAME.ToLowerInvariant() + '-operator.json')
-if ((-not $ConnInfo) -and (-not $baseConn -or $baseConn -eq $defaultConn) -and (Test-Path -LiteralPath $operatorJson -PathType Leaf)) {
-    try {
-        $op = Get-Content -LiteralPath $operatorJson -Raw | ConvertFrom-Json
-        $localTarget = @($op.targets | Where-Object { $_.authentication -eq 'sspi' -and $_.host -ieq $env:COMPUTERNAME }) | Select-Object -First 1
-        $rootCert = (Join-Path $op.state ($env:COMPUTERNAME.ToLowerInvariant() + '-postgresql.crt')) -replace '\\', '/'
-        if ($localTarget -and (Test-Path -LiteralPath $rootCert -PathType Leaf)) {
-            $baseConn = "host=$($localTarget.host) hostaddr=$($localTarget.hostaddr) port=$($localTarget.port) dbname=laplace user=$($op.role) sslmode=verify-full sslrootcert=$rootCert require_auth=sspi"
-        }
-    } catch { }
-}
 
 $db = if ($Database -and $Database -ne 'default') {
     $Database

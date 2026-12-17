@@ -79,10 +79,11 @@ foreach ($d in $tools) { if (($env:PATH -split ';') -notcontains $d) { $env:PATH
 # Resolve the installed interpreter through uv; a Windows App Execution Alias
 # named python.exe can exist without being usable by CMake's code generators.
 if (Get-Command uv.exe -ErrorAction SilentlyContinue) {
-    $python = & uv.exe python find 2>$null
+    $python = & uv.exe python find --offline 2>$null
     if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $python)) {
         $pythonDirectory = Split-Path $python
-        if (($env:PATH -split ';') -notcontains $pythonDirectory) { $env:PATH = "$pythonDirectory;$env:PATH" }
+        # An interpreter already on PATH can still follow the Store alias.
+        $env:PATH = (@($pythonDirectory) + (($env:PATH -split ';') -ne $pythonDirectory)) -join ';'
     }
 }
 foreach ($s in $said) { Write-Warning $s }
