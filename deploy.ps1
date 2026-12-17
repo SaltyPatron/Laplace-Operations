@@ -42,11 +42,6 @@ function Clear-StaleIngestJournals {
                 Remove-Item -Force -ErrorAction SilentlyContinue
         }
     }
-    try {
-        $ingestDir = Join-Path $workRoot 'logs\ingest'
-        New-Item -ItemType Directory -Path $ingestDir -Force | Out-Null
-        [DateTimeOffset]::UtcNow.ToString('O') | Set-Content -LiteralPath (Join-Path $ingestDir '.db-epoch') -Encoding ascii
-    } catch {}
 }
 
 if($Installed){
