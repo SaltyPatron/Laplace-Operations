@@ -82,6 +82,10 @@ done
 if [ "${1:-}" = drop ]; then
   [ -n "$db" ] && [ "$db" != postgres ] || { echo "deploy.sh drop: LAPLACE_CONNINFO names no database of Laplace's"; exit 2; }
   psql -X "$(echo "$LAPLACE_CONNINFO" | sed 's/dbname=[^ ]*/dbname=postgres/')" -v ON_ERROR_STOP=1 -qc "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)" || exit 1
+  for _jdir in "$LAPLACE_WORK/logs/ingest/runs" "$LAPLACE_WORK"/clients/*/laplace/logs/ingest/runs "$LAPLACE_WORK"/clients/*/logs/ingest/runs "$LAPLACE_WORK"/agents/*/logs/ingest/runs; do
+    [ -d "$_jdir" ] && find "$_jdir" -maxdepth 1 -type f -name '*.jsonl' -delete 2>/dev/null || true
+  done
+  mkdir -p "$LAPLACE_WORK/logs/ingest" 2>/dev/null && date -u +%Y-%m-%dT%H:%M:%SZ > "$LAPLACE_WORK/logs/ingest/.db-epoch" 2>/dev/null || true
   echo "=== $db dropped: it is made again below"
 fi
 install_prepared_inputs() (

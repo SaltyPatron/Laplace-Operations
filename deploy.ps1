@@ -22,6 +22,33 @@ if($Installed -or (Test-Path -LiteralPath $subSchema)){
         }
     }
 }
+function Clear-StaleIngestJournals {
+    if (-not $env:LAPLACE_WORK) { return }
+    $workRoot = $env:LAPLACE_WORK
+    $dirs = [System.Collections.Generic.List[string]]::new()
+    $dirs.Add((Join-Path $workRoot 'logs\ingest\runs'))
+    foreach ($sub in @('clients', 'agents')) {
+        $root = Join-Path $workRoot $sub
+        if (Test-Path -LiteralPath $root -PathType Container) {
+            foreach ($child in (Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+                if ($sub -eq 'clients') { $dirs.Add((Join-Path $child.FullName 'laplace\logs\ingest\runs')) }
+                $dirs.Add((Join-Path $child.FullName 'logs\ingest\runs'))
+            }
+        }
+    }
+    foreach ($d in ($dirs | Select-Object -Unique)) {
+        if (Test-Path -LiteralPath $d -PathType Container) {
+            Get-ChildItem -LiteralPath $d -Filter '*.jsonl' -File -ErrorAction SilentlyContinue |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+    }
+    try {
+        $ingestDir = Join-Path $workRoot 'logs\ingest'
+        New-Item -ItemType Directory -Path $ingestDir -Force | Out-Null
+        [DateTimeOffset]::UtcNow.ToString('O') | Set-Content -LiteralPath (Join-Path $ingestDir '.db-epoch') -Encoding ascii
+    } catch {}
+}
+
 if($Installed){
     . "$PSScriptRoot/installation/desktop-clients.ps1"
     . "$PSScriptRoot/installation/storage.ps1"
@@ -43,6 +70,7 @@ if($Installed){
         if($LASTEXITCODE){throw "PostgreSQL extension path reset exited $LASTEXITCODE. See $run/pg-paths.log"}
         & py -3 "$PSScriptRoot/installation/deploy-client.py" --configuration $declared.operator_client.configuration --schema $subSchema --psql (Join-Path $env:LAPLACE_PG_DIR 'bin/psql.exe') @options 2>&1 | Tee-Object -FilePath (Join-Path $run 'deploy.log')
         if($LASTEXITCODE){throw "Installed database deployment exited $LASTEXITCODE. See $run/deploy.log"}
+        if($Drop -eq 'drop'){ Clear-StaleIngestJournals }
         $receipt.completed=$true
     }finally{
         if($run -and (Test-Path -LiteralPath $run -PathType Container)){
@@ -97,6 +125,7 @@ try {
             "SELECT format('DROP DATABASE IF EXISTS %I WITH (FORCE)', :'db')`n\gexec" |
                 & $psql -X -w ($env:LAPLACE_CONNINFO -replace 'dbname=\S+', 'dbname=postgres') -v ON_ERROR_STOP=1 -v "db=$db" -f -
         }
+        Clear-StaleIngestJournals
     }
     Step pg-paths { & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'installation\Reset-PgExtensionPaths.ps1') -Database $db }
     Step deploy   { & $engineExe deploy --configure-server-cache }
