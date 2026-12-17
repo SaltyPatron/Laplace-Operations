@@ -95,6 +95,15 @@ try {
     $configured.engine='obsolete-metadata';$configured|ConvertTo-Json -Depth 20 -Compress|Set-Content -LiteralPath $installedUci -NoNewline
     $updated=Set-DesktopUciDatabase $devConfig $iis $data
     if($updated.changed.Count -ne 1 -or $updated.reload){throw 'Correcting only setup metadata restarted the UCI runtime.'}
+    $runtime=Join-Path $uciRoot 'connector.json'
+    [IO.File]::WriteAllText($runtime,'{}')
+    $updated=Set-DesktopUciDatabase $devConfig $iis $data
+    if($updated.changed.Count -ne 1 -or $runtime -notin $updated.changed -or -not $updated.reload){throw 'Connector configuration repair did not request a reload.'}
+    [IO.File]::WriteAllText($certificate,'rotated desktop trust')
+    $updated=Set-DesktopUciDatabase $devConfig $iis $data
+    if((Join-Path $uciRoot 'postgres-root.crt') -notin $updated.changed -or -not $updated.reload){throw 'Trust rotation did not request a reload.'}
+    $updated=Set-DesktopUciDatabase $devConfig $iis $data
+    if($updated.changed.Count -or $updated.reload){throw 'Converged UCI configuration requested another reload.'}
     $iis.database.host='different-host';$refused=$false
     try{$null=Set-DesktopUciDatabase $devConfig $iis $data}catch{$refused=$true}
     if(-not $refused){throw 'A remote database silently replaced the declared local UCI binding.'}

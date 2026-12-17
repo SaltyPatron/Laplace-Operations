@@ -66,9 +66,12 @@ function Set-DesktopUciDatabase {
             Write-IisAtomic $path $outputs[$path];$changed+=$path
         }
     }
+    # The serving process reads connector.json and the trust root. It resolves
+    # the selected engine from active.json on each connection. setup-iis.ps1
+    # separately restarts the pool when the published connector changes.
     @{status='configured';database_host=$Iis.database.host;database=$Iis.database.substrate_database
       database_role=$Iis.database.substrate_role;profiles=@($Development.uci.profiles);changed=$changed
-      reload=($certificate -in $changed -or (Join-Path $root 'connector.json') -in $changed -or $declaration -in $changed)}
+      reload=($certificate -in $changed -or (Join-Path $root 'connector.json') -in $changed)}
 }
 
 if($MyInvocation.InvocationName -ne '.'){
