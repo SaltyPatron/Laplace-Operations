@@ -2,7 +2,7 @@
 # laplace.yml resolves every deployment from this set (a merged component replaces only its own row) and, once the
 # deployment's tests pass, commits the set it verified here. Component CIs build against these revisions.
 native	Laplace-Native	0aa78b1117cba68a139116350905221beb2dc9db
-postgres	Laplace-postgres	89b0dd174bcb75bea9a1b4ad9e969d592ce0b056
+postgres	Laplace-postgres	bf4167efc8f86b419ce7f069cc887c15be001b35
 engine	Laplace-Engine	f4577c1faac0e0b4eaa5ec33d0539aaef802d258
 mcp	Laplace-MCP	492153e415a64f6f36e40bf06823c988b2b9d3eb
 uci	Laplace-UCI	0902b4222db8472a104c0594120f082d17358382
