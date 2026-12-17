@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 from fractions import Fraction
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,10 +26,14 @@ def independently_check(row, original):
     if text not in original or row["bindings"]:
         raise ValueError(f"Unverified source or dependent value for {text}")
     literal = re.fullmatch(r"\$([0-9]+(?:/[0-9]+)?)\$", text)
+    fraction = re.fullmatch(r"\$\\(?:d|t)?frac\{([0-9]+)\}\{([0-9]+)\}\$", text)
     equality = re.fullmatch(r"\$([0-9]+)=([0-9]+)\+([0-9]+)\$", text)
     if literal:
         expected = str(Fraction(literal[1]))
         operators = ["arith1#divide"] if "/" in text else []
+    elif fraction:
+        expected = str(Fraction(int(fraction[1]), int(fraction[2])))
+        operators = ["arith1#divide"]
     elif equality:
         expected = str(int(equality[1]) == int(equality[2]) + int(equality[3])).lower()
         operators = ["arith1#plus", "relation1#eq"]
@@ -36,6 +41,38 @@ def independently_check(row, original):
         raise ValueError(f"Need an independent check for {text} before publishing its result")
     if row["result"] != expected or [i["op"] for i in row["instructions"] if "op" in i] != operators:
         raise ValueError(f"Unexpected computation for {text}")
+
+
+def comment_sources(path, edition, source, claims):
+    """Use independently checked Lean placements, never a manuscript substring as a proxy."""
+    data = json.loads(path.read_text(encoding="utf8"))
+    if data["witness"] != source:
+        raise ValueError("Comment readings belong to another edition")
+    inventory = (edition / "verification/sources.tsv").read_text(encoding="utf8").splitlines()
+    hashes = {p: digest for p, _, digest in (row.split("\t") for row in inventory[1:])
+              if p.startswith("lean/") and p.endswith(".lean")}
+    placements = Counter()
+    evidence = {}
+    for file in data["files"]:
+        raw = Path(file["file"]).resolve()
+        name = raw.relative_to(edition).as_posix()
+        digest = hashes.pop(name)
+        if not file["formulas"]:
+            continue
+        content = raw.read_bytes()
+        if hashlib.sha256(content).hexdigest() != digest:
+            raise ValueError(f"Changed comment source at {name}")
+        for item in file["formulas"]:
+            claim = item["claim"]
+            if claims[claim][1] != item["expression"] or item["uses"] < 1:
+                raise ValueError(f"Changed formula at {name}")
+            placements[claim] += item["uses"]
+            if placements[claim] > claims[claim][0]:
+                raise ValueError(f"More placements than published for {claim}")
+            evidence.setdefault(claim, []).append((content.decode("utf8"), item["uses"]))
+    if hashes:
+        raise ValueError("Incomplete Lean inventory")
+    return placements, evidence
 
 
 def statements(rows):
@@ -71,9 +108,12 @@ def main():
     parser.add_argument("--config")
     parser.add_argument("--paper", type=Path, help="Original main.tex to check occurrences and exact integer ratios")
     parser.add_argument("--receipts", type=Path)
+    parser.add_argument("--comments", type=Path, help="Verified formula placements from verify_comment_formulas.py")
     parser.add_argument("--statements", type=Path, help="Export independently checked, closed results for laplace witness")
     parser.add_argument("--verify-published", action="store_true", help="Check the separate calculation witness")
     args = parser.parse_args()
+    if args.comments and not args.paper:
+        parser.error("--comments requires --paper from the same edition")
     if args.statements and (not args.paper or args.statements.suffix != ".statement"):
         parser.error("--statements requires --paper and a .statement output path")
 
@@ -145,19 +185,30 @@ def main():
         counts[row["status"]] += token_count
         dispositions[row.get("reason", row["status"])] += 1
         examples.setdefault(row["latex"], []).append(row)
-    ratios = checked = 0
+    ratios = checked = comment_uses = 0
     if args.paper:
         original = args.paper.read_text(encoding="utf-8")
+        uses, evidence = Counter(), {}
+        if args.comments:
+            edition = next(p for p in args.paper.resolve().parents if (p / "verification/sources.tsv").is_file())
+            uses, evidence = comment_sources(args.comments, edition, source, claims)
         for row in rows:
             if row["status"] == "computed":
-                independently_check(row, original)
+                key = row["claim"]
+                if claims[key][0] > uses[key]:
+                    independently_check(row, original)
+                for text, count in evidence.get(key, []):
+                    independently_check(row, text)
+                    if text.count(row["latex"]) < count:
+                        raise ValueError(f"Missing comment expression at {key}")
+                    comment_uses += count
                 checked += 1
         ratios_in_text = Counter(re.findall(r"\$[0-9]+/[0-9]+\$", original))
         if not ratios_in_text:
             raise ValueError("No simple ratios in the supplied source")
         for text, actual in ratios_in_text.items():
             instances = examples.get(text, [])
-            if sum(claims[r["claim"]][0] for r in instances) != actual:
+            if sum(claims[r["claim"]][0] - uses[r["claim"]] for r in instances) != actual:
                 raise ValueError(f"Wrong number of occurrences for {text}")
             if any(r["result"] != str(Fraction(text[1:-1])) for r in instances):
                 raise ValueError(f"Wrong rational value for {text}")
@@ -235,7 +286,8 @@ def main():
         if actual != triples or len(stored) != len(triples):
             raise ValueError(f"Computed testimony mismatch: {actual ^ triples}")
     print(json.dumps(dict(source=source, dictionary=dictionary, notation=notation, claims=len(rows),
-                          checked=checked, exported=exported, calculation=calculation, intersection=intersection,
+                          checked=checked, comment_uses_checked=comment_uses, exported=exported,
+                          calculation=calculation, intersection=intersection,
                           occurrences=counts, expressions=len({v[1] for v in claims.values()}),
                           operations_checked=len(evidence), source_ratios_checked=ratios,
                           dispositions=dispositions), indent=2))

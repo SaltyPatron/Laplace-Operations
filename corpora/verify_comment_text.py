@@ -57,6 +57,38 @@ def descendants(root, paths):
     return seen
 
 
+def native_groups(args, command, source, paths):
+    if args.capture:
+        # Reuse the native exports already collected for formula checks. Each
+        # covered input must still agree with its pinned content root.
+        from verify_comment_formulas import read_paths
+        remaining = set(paths)
+        for export, log in args.capture:
+            roots = {}
+            for key, name in re.findall(r"^  trunk ([0-9a-f]{32})  (.+)$", log.read_text(encoding="utf8"), re.M):
+                file = Path(name).resolve()
+                if file in roots:
+                    raise ValueError(f"Repeated root for {file}")
+                roots[file] = key
+            group = sorted(remaining.intersection(roots))
+            if group:
+                edges = {parent: [child for child, _ in parts] for parent, parts in read_paths(export).items()}
+                yield group, roots, edges
+                remaining.difference_update(group)
+        if remaining:
+            raise ValueError(f"Missing exports for {len(remaining)} comment-bearing files")
+        return
+    for i in range(0, len(paths), 80):
+        group = paths[i:i+80]
+        roots, output, _ = native(command, "--entities", "-s", source, *group)
+        edges = {}
+        for row in output.splitlines():
+            if row.startswith("path\t"):
+                _, parent, tier, *parts = row.split("\t")
+                edges[parent] = [part.split("*")[0] for part in parts]
+        yield group, roots, edges
+
+
 def verify(args):
     command = [args.engine] + (["--config", args.config] if args.config else [])
     readings = json.loads(args.readings.read_text(encoding="utf8"))
@@ -93,15 +125,7 @@ def verify(args):
         if not controls:
             return dict(inputs=counts, files=0, distinct=0, occurrences=0, results=[])
         ids, _, _ = native(command, plain)
-        paths = list(comments)
-        for i in range(0, len(paths), 80):
-            group = paths[i:i+80]
-            roots, output, _ = native(command, "--entities", "-s", source, *group)
-            edges = {}
-            for row in output.splitlines():
-                if row.startswith("path\t"):
-                    _, parent, tier, *parts = row.split("\t")
-                    edges[parent] = [part.split("*")[0] for part in parts]
+        for group, roots, edges in native_groups(args, command, source, list(comments)):
             for file in group:
                 if roots[file] != expected[file]:
                     raise ValueError(f"Batch changed the content root for {file}")
@@ -124,6 +148,7 @@ if __name__ == "__main__":
     parser.add_argument("--tree-sitter", default="tree-sitter")
     parser.add_argument("--engine", default="laplace")
     parser.add_argument("--config")
+    parser.add_argument("--capture", nargs=2, type=Path, action="append", metavar=("PATHS", "TRUNKS"))
     for key in ("data", "grammars", "readings", "output"):
         parser.add_argument("--" + key, type=Path, required=True)
     args = parser.parse_args()

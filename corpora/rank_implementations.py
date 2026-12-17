@@ -51,7 +51,8 @@ def rank(filename, slots, limit):
     del seen, membership, frequency, examples
     same = defaultdict(list)
     for witness, claim, count, subject, body, groups in rows(filename, slots):
-        instance = dict(witness=witness, claim=claim, occurrences=count, subject=subject, body=body)
+        instance = dict(witness=witness, claim=claim, occurrences=count, subject=subject, body=body,
+                        explore=f"/explore/entity/{subject}?lens=graph&reading=consensus")
         if body in shared:
             same[body].append(instance)
         for group in groups:

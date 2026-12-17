@@ -17,6 +17,7 @@ def main():
     parser.add_argument("--root", type=Path, default=os.environ.get("LAPLACE_DATA"))
     parser.add_argument("--host", default=os.environ.get("PGHOST"))
     parser.add_argument("--database", default="laplace")
+    parser.add_argument("--source-id", help="Select an exact published edition when several share a name")
     parser.add_argument("--roots", type=Path, help="recomputed file roots from riemann_roots.py")
     parser.add_argument("--legacy-without-pdf", action="store_true", help="Use the earlier source inventory that omitted PDF inputs")
     args = parser.parse_args()
@@ -49,7 +50,11 @@ def main():
         name = "Alpoge Riemann Hypothesis Formalization"
         focus = root / "lean/src/Main.lean"
     ordinal = files.index(focus.relative_to(root).as_posix()) + 1
-    witness = one("select witness from laplace_witnesses_named() where name=:'name'", name=name)
+    if args.source_id:
+        witness = one("select witness from laplace_witnesses_named() where name=:'name' and witness=:'id'::blake3",
+                      name=name, id=args.source_id)
+    else:
+        witness = one("select witness from laplace_witnesses_named() where name=:'name'", name=name)
     rows = read("""
         select c.ordinal, c.child, c.run_length
         from laplace_constituents(array[:'parent'::blake3]) c order by c.ordinal
