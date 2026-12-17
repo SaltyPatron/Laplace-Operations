@@ -317,6 +317,7 @@ function iis {
         return
     }
     if (-not (Elevated 'iis')) { return }
+    Attempt 'legacy credential services' { Retire-LegacyCredentialServices }
     Attempt 'IIS runtime' {
         $c = Get-Content -LiteralPath $iisInst -Raw | ConvertFrom-Json
         $healthUrl = $c.origin.TrimEnd('/') + '/health'

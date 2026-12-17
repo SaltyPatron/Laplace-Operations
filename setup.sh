@@ -382,10 +382,62 @@ EOF
 # would get the role's password in its ~/.pgpass). What earlier set-ups left (LEGACY) is removed: units of clusters
 # and services that are gone, the sudo rules and helpers that pointed at them, and the directories those rules would
 # let the group create and run as root. /opt/laplace and the nginx site laplace are the monorepo's site again (site).
-LEGACY_UNITS="laplace-postgresql.service laplace-refactor-postgresql.service laplace-lichess.service laplace-stripe.service laplace-pg-log-prune.service laplace-pg-log-prune.timer"
-LEGACY_PATHS="/usr/local/libexec/laplace-managed-deploy /usr/local/libexec/laplace-service-control /var/lib/laplace-managed /var/lib/laplace-mcp /var/log/laplace-mcp /etc/nginx/sites-enabled/laplace-managed /etc/nginx/sites-available/laplace-managed /build"
+LEGACY_UNITS="laplace-postgresql.service laplace-refactor-postgresql.service laplace-lichess.service laplace-stripe.service laplace-pg-log-prune.service laplace-pg-log-prune.timer laplace-mono-identity.service laplace-mono-lichess-credentials.service laplace-mono-uci-credentials.service laplace-mono-chess-client-credentials.service laplace-mono-chess-client-certificate.timer laplace-mono-chess-client-certificate.service laplace-knowledge-refresh.timer laplace-knowledge-refresh.service"
+LEGACY_PATHS="/usr/local/libexec/laplace-managed-deploy /usr/local/libexec/laplace-service-control /var/lib/laplace-managed /var/lib/laplace-mcp /var/log/laplace-mcp /etc/nginx/sites-enabled/laplace-managed /etc/nginx/sites-available/laplace-managed /build /etc/laplace/approle.json /etc/laplace/runtime-approle.json /etc/laplace-mono/identity/enrollment.json /etc/laplace-mono/identity/agent.hcl /etc/laplace-mono/identity/role-id /etc/laplace-mono/identity/secret-id /etc/laplace-mono/identity/role_id /etc/laplace-mono/identity/secret_id /etc/laplace-mono/identity/candidate.json /etc/laplace-mono/chess/agent.hcl /etc/laplace-mono/chess/role-id /etc/laplace-mono/chess/secret-id /etc/laplace-mono/chess/role_id /etc/laplace-mono/chess/secret_id /etc/laplace-mono/chess/enrollment.json /etc/laplace-mono/uci/agent.hcl /etc/laplace-mono/uci/role-id /etc/laplace-mono/uci/secret-id /etc/laplace-mono/uci/role_id /etc/laplace-mono/uci/secret_id /etc/laplace-mono/uci/enrollment.json"
 LEGACY_USERS="laplace-lichess"
+retire_legacy_credential_agents(){
+  local changed
+  changed=$(python3 - <<'PY'
+import json, pathlib
+
+updated = []
+
+def rewrite(path, old, new):
+    p = pathlib.Path(path)
+    if p.is_file() and not p.is_symlink():
+        txt = p.read_text(encoding='utf-8')
+        nxt = txt.replace(old, new)
+        if nxt != txt:
+            p.write_text(nxt, encoding='utf-8')
+            updated.append(path)
+
+rewrite('/etc/systemd/system/laplace-mono-lichess.service',
+        'Requires=laplace-mono-lichess-credentials.service\nAfter=laplace-mono-lichess-credentials.service\n',
+        'After=network-online.target\n')
+rewrite('/etc/systemd/system/laplace-mono-uci.service',
+        'Requires=laplace-mono-uci-credentials.service\nAfter=laplace-mono-uci-credentials.service\n',
+        'After=network-online.target\n')
+rewrite('/etc/systemd/system/laplace-api.service.d/90-managed-identity.conf',
+        'Wants=laplace-mono-identity.service\n',
+        '')
+
+enroll = pathlib.Path('/etc/laplace-mono/identity/enrollment.json')
+cfg = pathlib.Path('/etc/laplace-mono/identity/config.json')
+if enroll.is_file() and not enroll.is_symlink() and not cfg.exists():
+    src = json.loads(enroll.read_text(encoding='utf-8'))
+    keep = {k: src[k] for k in ('host', 'environment', 'api_url', 'origin', 'api_service', 'lock') if k in src}
+    cfg.write_text(json.dumps(keep, indent=2) + '\n', encoding='utf-8')
+    cfg.chmod(0o644)
+    updated.append(str(cfg))
+
+machine = pathlib.Path('/etc/laplace/machine.env')
+if machine.is_file() and not machine.is_symlink():
+    lines = machine.read_text(encoding='utf-8').splitlines()
+    filtered = [l for l in lines if not l.startswith('LAPLACE_BAO_')]
+    if filtered != lines:
+        machine.write_text('\n'.join(filtered) + '\n', encoding='utf-8')
+        updated.append(str(machine))
+
+print('\n'.join(updated))
+PY
+  )
+  if [ -n "$changed" ]; then
+    while IFS= read -r item; do [ -n "$item" ] && say "retired agent edge" "$item"; done <<< "$changed"
+    systemctl daemon-reload
+  fi
+}
 rights(){ part rights
+  retire_legacy_credential_agents
   for f in /etc/sudoers.d/*; do [ -f "$f" ] || continue
     if grep -qE "^[^#]*\b$LAPLACE_AGENT_USER\b" "$f" || case $(basename "$f") in laplace-*) true ;; *) false ;; esac; then rm -f "$f"; say "sudo" "removed $f"; fi; done
   sudo -l -U "$LAPLACE_AGENT_USER" 2>/dev/null | grep -q "may run the following" && say "sudo" "STILL GRANTED to $LAPLACE_AGENT_USER: see sudo -l -U $LAPLACE_AGENT_USER" || say "sudo" "$LAPLACE_AGENT_USER: none"
@@ -395,6 +447,7 @@ rights(){ part rights
   for u in $LEGACY_UNITS; do [ -e "/etc/systemd/system/$u" ] || [ -e "/etc/systemd/system/$u.d" ] || continue
     systemctl disable --now -q "$u" 2>/dev/null || true; rm -rf "/etc/systemd/system/$u" "/etc/systemd/system/$u.d"; say "unit" "removed $u"; done
   systemctl daemon-reload
+  systemctl reset-failed 2>/dev/null || true
   for pth in $LEGACY_PATHS; do [ -e "$pth" ] || [ -L "$pth" ] || continue; rm -rf "$pth"; say "removed" "$pth"; done
   if command -v nginx >/dev/null; then
     nginx -t -q || { say "nginx" "REFUSED: the configuration does not pass nginx -t (above)"; exit 1; }

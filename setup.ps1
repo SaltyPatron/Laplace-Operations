@@ -345,10 +345,35 @@ function packages {
 # Rights: the service's account over the data and the logs and into the install, nothing more; the canonical
 # password administrators' only. There is no sudo to remove: no agent runs on this machine (the runner is the Linux
 # machine's), and an elevated step is a person's, here.
+function Retire-LegacyCredentialServices {
+    foreach ($svcName in 'laplace-mono-credentials', 'laplace-mono-uci-credentials') {
+        $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+        if ($svc) {
+            if ($svc.Status -ne 'Stopped') { Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue }
+            & sc.exe delete $svcName 2>&1 | Out-Null
+            Say "retired service $svcName" 'stopped and removed'
+        }
+    }
+    $serviceRoot = if ($env:LAPLACE_DATA_ROOT) { Join-Path $env:LAPLACE_DATA_ROOT 'services' } else { '' }
+    if ($serviceRoot -and (Test-Path -LiteralPath $serviceRoot -PathType Container)) {
+        foreach ($sub in 'laplace-mono-api\agent', 'laplace-mono-uci\agent', 'laplace-uci\agent') {
+            $agentDir = Join-Path $serviceRoot $sub
+            if (-not (Test-Path -LiteralPath $agentDir -PathType Container)) { continue }
+            foreach ($name in 'agent.hcl', 'role-id', 'secret-id', 'role_id', 'secret_id', 'enrollment.json') {
+                $target = Join-Path $agentDir $name
+                if (Test-Path -LiteralPath $target -PathType Leaf) {
+                    Remove-Item -LiteralPath $target -Force
+                    Say 'retired agent file' $target
+                }
+            }
+        }
+    }
+}
 function rights {
     Part 'rights'
     if (-not (Elevated 'rights')) { return }
     Attempt 'rights' { GrantPg; Say $PgAccount "modify $PgData$(if ($PgWal -ne "$PgData\pg_wal") { ", $PgWal" })$(if ($PgTemp) { ", $PgTemp" }), $PgLogs; read $PgDir" }
+    Attempt 'legacy credential services' { Retire-LegacyCredentialServices }
     if (Test-Path $PgCanon) {
         $opSid = ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
         & icacls.exe $PgCanon /inheritance:r /grant '*S-1-5-32-544:F' '*S-1-5-18:F' "*${opSid}:F" /Q | Out-Null
