@@ -308,7 +308,7 @@ function access {
 }
 # IIS runtime convergence: when an IIS installation is declared on this host, verify its origin health and agent
 # scripts; if wedged in AspNetCoreModuleV2 0x800704e7 (e.g. after a Windows Hosting Bundle update), restart IIS and
-# run Install-IisRuntime.ps1 -Operation Repair so the pool and OpenBao Render script converge idempotently.
+# run Install-IisRuntime.ps1 -Operation Repair so the pool and IIS runtime script converge idempotently.
 function iis {
     Part 'iis'
     $iisInst = $env:LAPLACE_IIS_INSTALLATION

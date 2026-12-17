@@ -2,7 +2,7 @@
 
 Use an enrolled lpm executable with its normal runtime environment. For a paired
 run, specify the trusted API origin and pipe a scoped assertion on stdin, or
-select --operator explicitly. --test-host uses an isolated OpenBao enrollment
+select --operator explicitly. --test-host uses an isolated local RSA keypair
 with the built API test host and LAPLACE_TEST_READONLY_DB. Output omits rows.
 Cases are addressed by signature. New or removed contracts require review.
 """

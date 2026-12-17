@@ -26,7 +26,7 @@ setup_runtime_verified=0
 stage() { printf '%s\n' "$1" >> "$TRACE"; [[ $1 != "$FAIL_STAGE" ]] || return 37; }
 part() { :; }
 say() { :; }
-for name in volumes packages rights kernel deps cluster settings access backup landing configured_secrets site agents idlestop report drop; do
+for name in volumes packages rights kernel deps cluster settings access backup landing site agents idlestop report drop; do
   eval "$name() { stage $name; }"
 done
 appdb_cluster() { stage application_database; }

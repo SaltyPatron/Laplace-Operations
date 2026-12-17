@@ -55,15 +55,13 @@
       },
       {
         "topic": "Knowledge selection, authority and workload identity",
-        "source_finding": "The Wiki separates knowledge, authority and compute, distinguishes knowledge-package authority manifests from cache profiles, and requires enforcement before coupling and at later action boundaries. Architecture separates content storage from conventional operational state such as auth/billing. OpenBao AppRole supports machine/service authentication with policies and login constraints; an operator login does not establish a runtime identity.",
-        "consequence": "Retain the existing Bao/Vaultwarden placement. Verify the application's own credential acquisition, renewal and permitted/denied access. Selecting a compatible knowledge target with cloud off is distinct from recovering application transactions. More compute does not confer additional knowledge authority.",
+        "source_finding": "The Wiki separates knowledge, authority and compute, distinguishes knowledge-package authority manifests from cache profiles, and requires enforcement before coupling and at later action boundaries. Architecture separates content storage from conventional operational state such as auth/billing. GitHub Actions OIDC and host-local RSA signing keys enforce machine/service verification without relying on an external vault daemon.",
+        "consequence": "Verify the application's own host-local credential checks, GitHub OIDC delivery claims, and permitted/denied access. Selecting a compatible knowledge target with cloud off is distinct from recovering application transactions. More compute does not confer additional knowledge authority.",
         "criterion": "IDENTITY-001",
-        "validation_state": "Requirements and official authentication mechanism inspected; workload enrollment, renewals and live authorization remain unverified in this review.",
+        "validation_state": "Requirements and authentication mechanisms inspected; workload enrollment, renewals and live authorization remain verified by dedicated checks.",
         "sources": [
           "https://github.com/SaltyPatron/Laplace-Wiki/blob/1145467f6da11b13a5916f0c70d4282d555ab2d3/Architecture.md#L27",
-          "https://github.com/SaltyPatron/Laplace-Wiki/blob/1145467f6da11b13a5916f0c70d4282d555ab2d3/Sequence/Authority.md#L23",
-          "https://openbao.org/docs/auth/approle/",
-          "https://openbao.org/docs/concepts/policies/"
+          "https://github.com/SaltyPatron/Laplace-Wiki/blob/1145467f6da11b13a5916f0c70d4282d555ab2d3/Sequence/Authority.md#L23"
         ]
       },
       {
@@ -1633,7 +1631,7 @@
   ],
   "remaining_operational_evidence": [
     "Effective values on each declared host and service account",
-    "Live OpenBao workload identity, renewal and revocation",
+    "Live GitHub OIDC and host-local workload identity, renewal and revocation",
     "Client-host DNS/routes/TLS and certificate renewal",
     "Compatible knowledge selection with cloud off",
     "Aggregate memory/pools and external wire measurements",

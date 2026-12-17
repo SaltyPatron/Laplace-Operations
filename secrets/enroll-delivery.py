@@ -1,9 +1,10 @@
-"""Install public verifier grants and bind an existing delivery grant to GitHub Actions."""
+"""Manage verifier workload grants for GitHub Actions OIDC delivery and local RSA-signed verification."""
 import argparse
 import datetime as dt
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -11,9 +12,16 @@ import tempfile
 import uuid
 
 
+GITHUB_ISSUER = "https://token.actions.githubusercontent.com"
+ALLOWED_SCOPES = ("runtime.read", "explore.read", "mcp.read", "substrate.read")
 SITES = {
     "staging": ("hart-server", "/repos/installation/laplace/workloads.json"),
     "production": ("hart-prod", "/etc/laplace/workloads.json"),
+}
+DELIVERY_REPO = {
+    "repository": "SaltyPatron/Laplace",
+    "repositoryId": "1246058537",
+    "repositoryOwnerId": "259472962",
 }
 
 # Only public identifiers and grants cross SSH. The installation administrator
@@ -50,7 +58,49 @@ print(json.dumps(previous))
 """
 
 
-def policy(site, change=None, *, github=False):
+def _parse_expiry(raw):
+    value = dt.datetime.fromisoformat(raw) if isinstance(raw, str) else raw
+    if value.tzinfo is None:
+        raise ValueError("Grant expiration must include a UTC timezone offset")
+    utc = value.astimezone(dt.timezone.utc)
+    if utc <= dt.datetime.now(dt.timezone.utc):
+        raise ValueError("Grant expiration must be in the future")
+    return utc.isoformat()
+
+
+def _validate_identifier(value, label):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", value):
+        raise ValueError(f"Invalid {label}")
+    return value
+
+
+def _validate_signing_key(jwk):
+    if not isinstance(jwk, dict):
+        raise ValueError("Public signing key must be a JSON object")
+    if (jwk.get("kty") != "RSA" or jwk.get("use") != "sig" or jwk.get("alg") != "RS256" or
+            not isinstance(jwk.get("kid"), str) or not jwk["kid"] or
+            not isinstance(jwk.get("n"), str) or len(jwk["n"]) < 300 or
+            not isinstance(jwk.get("e"), str) or not jwk["e"]):
+        raise ValueError("Public signing key must be an RS256 RSA-2048+ JWK with kid, n, and e")
+    return {k: jwk[k] for k in ("alg", "e", "kid", "kty", "n", "use")}
+
+
+def _atomic_write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".workloads-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.name != "nt":
+            os.chmod(name, 0o644)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def remote_policy(site, change=None, *, github=False):
     host, target = SITES[site]
     if github:
         target = target.removesuffix(".json") + ".github.json"
@@ -65,66 +115,194 @@ def policy(site, change=None, *, github=False):
     return json.loads(result.stdout)
 
 
-def bind_github(site):
-    # The binding has no authority of its own. Both verifiers also read the
-    # original grant on every use, so withdrawal and expiry stay effective.
-    source = json.loads(policy(site))
-    if (source["environment"] != site or source["role"] != f"laplace-{site}-verify" or
-            source["audience"] != f"urn:laplace:{site}:verification"):
-        raise ValueError("Unexpected delivery policy")
-    grants = [g for g in source["grants"] if g["owner"] == "Laplace-Operations"
+def reconcile_policy(previous_text, *, environment, issuer, owner, workspace, purpose,
+                     scopes, expires_at, reactivate=False, signing_key=None, subject=None):
+    _validate_identifier(environment, "environment")
+    _validate_identifier(workspace, "workspace")
+    if not owner or not owner.strip() or not purpose or not purpose.strip():
+        raise ValueError("Owner and purpose are required")
+    ordered_scopes = list(dict.fromkeys(scopes))
+    if not ordered_scopes or any(s not in ALLOWED_SCOPES for s in ordered_scopes):
+        raise ValueError("Invalid scope selection")
+    expiry = _parse_expiry(expires_at)
+    expected_audience = f"urn:laplace:{environment}:verification"
+    expected_role = f"laplace-{environment}-verify"
+    key_obj = _validate_signing_key(signing_key) if signing_key is not None else None
+
+    if previous_text:
+        doc = json.loads(previous_text)
+        if (doc.get("environment") != environment or doc.get("role") != expected_role or
+                doc.get("audience") != expected_audience):
+            raise ValueError("Existing policy belongs to a different environment")
+        grants = list(doc.get("grants", []))
+    else:
+        grants = []
+
+    matching = [g for g in grants if g.get("owner") == owner and g.get("workspace") == workspace
+                and g.get("purpose") == purpose]
+    if len(matching) > 1:
+        raise ValueError("Multiple matching verification grants exist in policy")
+    if matching:
+        grant = matching[0]
+        if grant.get("enabled") is not True and not reactivate:
+            raise ValueError("Disabled grant cannot be revived without --reactivate")
+        grant["scopes"] = ordered_scopes
+        grant["expiresAt"] = expiry
+        grant["enabled"] = True
+        if subject is not None:
+            grant["subject"] = str(uuid.UUID(subject))
+    else:
+        grants.append({
+            "enabled": True,
+            "expiresAt": expiry,
+            "owner": owner,
+            "principalId": str(uuid.uuid4()),
+            "purpose": purpose,
+            "scopes": ordered_scopes,
+            "subject": str(uuid.UUID(subject)) if subject is not None else str(uuid.uuid4()),
+            "workspace": workspace,
+        })
+
+    result = {
+        "audience": expected_audience,
+        "environment": environment,
+        "grants": grants,
+        "issuer": issuer,
+        "role": expected_role,
+    }
+    if key_obj is not None:
+        result["signingKey"] = key_obj
+    return json.dumps(result, indent=2, sort_keys=True) + "\n"
+
+
+def revoke_grant(previous_text, principal_id):
+    if not previous_text:
+        raise ValueError("Workload policy does not exist")
+    target = str(uuid.UUID(principal_id))
+    doc = json.loads(previous_text)
+    found = False
+    for grant in doc.get("grants", []):
+        if grant.get("principalId") == target:
+            grant["enabled"] = False
+            found = True
+    if not found:
+        raise ValueError(f"Unknown verification principal: {target}")
+    return json.dumps(doc, indent=2, sort_keys=True) + "\n"
+
+
+def write_github_binding(site, source_doc):
+    grants = [g for g in source_doc["grants"] if g["owner"] == "Laplace-Operations"
               and g["workspace"] == "deployment-verification" and g["purpose"] == "deployment verification"
               and g["scopes"] == ["runtime.read"]]
     if len(grants) != 1 or grants[0]["enabled"] is not True or (
             dt.datetime.fromisoformat(grants[0]["expiresAt"]) <= dt.datetime.now(dt.timezone.utc)):
         raise ValueError("One active delivery principal is required")
-    binding = dict(environment=site, principalId=str(uuid.UUID(grants[0]["principalId"])),
-                   repository="SaltyPatron/Laplace", repositoryId="1246058537", repositoryOwnerId="259472962")
-    before = policy(site, github=True)
+    binding = dict(environment=site, principalId=str(uuid.UUID(grants[0]["principalId"])), **DELIVERY_REPO)
+    before = remote_policy(site, github=True)
     if before and json.loads(before) != binding:
         raise ValueError("A different GitHub delivery binding already exists")
     expected = json.dumps(binding, indent=2) + "\n"
-    if policy(site, dict(before=before, after=expected), github=True) != expected:
+    if remote_policy(site, dict(before=before, after=expected), github=True) != expected:
         raise RuntimeError("Installed GitHub binding differs")
-    print(site, "GitHub delivery binding read back", "unchanged" if before == expected else "installed")
+    return "unchanged" if before == expected else "installed"
+
+
+def bind_github(site):
+    # Ensure the protected policy selects GitHub Actions OIDC directly while
+    # preserving the existing principalId, subject, and active grant.
+    before_policy = remote_policy(site)
+    if not before_policy:
+        raise ValueError(f"No workload policy installed on {site}; enroll with --expires first")
+    source = json.loads(before_policy)
+    if (source["environment"] != site or source["role"] != f"laplace-{site}-verify" or
+            source["audience"] != f"urn:laplace:{site}:verification"):
+        raise ValueError("Unexpected delivery policy")
+    source["issuer"] = GITHUB_ISSUER
+    source.pop("signingKey", None)
+    after_policy = json.dumps(source, indent=2, sort_keys=True) + "\n"
+    if after_policy != before_policy:
+        if remote_policy(site, dict(before=before_policy, after=after_policy)) != after_policy:
+            raise RuntimeError("Installed verifier policy differs")
+        print(site, "policy issuer updated to GitHub OIDC")
+    state = write_github_binding(site, source)
+    print(site, "GitHub delivery binding read back", state)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("site", choices=SITES)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("site", nargs="?", choices=SITES)
+    target.add_argument("--local-policy", type=Path, help="Manage a local RSA-signed verifier policy file directly")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--expires", type=dt.datetime.fromisoformat)
     action.add_argument("--revoke")
     action.add_argument("--bind-github", action="store_true",
-                        help="Bind a previously enrolled delivery principal to its GitHub Actions jobs")
+                        help="Bind an enrolled delivery principal directly to GitHub Actions OIDC")
     parser.add_argument("--reactivate", action="store_true")
+    parser.add_argument("--environment", help="Required with --local-policy when enrolling")
+    parser.add_argument("--public-key", type=Path, help="Public RS256 JWK file for --local-policy")
+    parser.add_argument("--workspace", default="deployment-verification")
+    parser.add_argument("--owner", default="Laplace-Operations")
+    parser.add_argument("--purpose", default="deployment verification")
+    parser.add_argument("--scope", action="append", dest="scopes")
+    parser.add_argument("--subject", help="Optional explicit subject UUID for local policy enrollment")
     args = parser.parse_args()
     if args.reactivate and not args.expires:
         parser.error("Reactivation requires a new grant expiry")
+
+    if args.local_policy is not None:
+        if args.bind_github:
+            parser.error("--bind-github applies to staging or production sites")
+        previous = args.local_policy.read_text(encoding="utf-8-sig") if args.local_policy.exists() else ""
+        if args.revoke:
+            expected = revoke_grant(previous, args.revoke)
+        else:
+            if not args.environment or not args.public_key:
+                parser.error("--local-policy enrollment requires --environment and --public-key")
+            jwk = json.loads(args.public_key.read_text(encoding="utf-8-sig"))
+            expected = reconcile_policy(
+                previous,
+                environment=args.environment,
+                issuer=f"urn:laplace:local:{args.environment}",
+                owner=args.owner,
+                workspace=args.workspace,
+                purpose=args.purpose,
+                scopes=args.scopes or ["runtime.read"],
+                expires_at=args.expires,
+                reactivate=args.reactivate,
+                signing_key=jwk,
+                subject=args.subject,
+            )
+        if previous != expected:
+            _atomic_write(args.local_policy, expected)
+        print(args.local_policy, "unchanged" if previous == expected else "updated")
+        return
+
     if args.bind_github:
         bind_github(args.site)
         return
-    if os.environ.get("BAO_ADDR", "").rstrip("/") != "https://openbao.hartonomous.com":
-        parser.error("Select the installation's OpenBao administrator session")
-    previous = policy(args.site)
-    with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "workloads.json"
-        if previous:
-            path.write_text(previous, encoding="utf-8")
-        command = [sys.executable, str(Path(__file__).with_name("workload-identity.py")), "--policy", str(path)]
-        if args.revoke:
-            command += ["--revoke", args.revoke]
-        else:
-            command += ["--github-delivery", "--environment", args.site, "--owner", "Laplace-Operations",
-                        "--workspace", "deployment-verification", "--scope", "runtime.read",
-                        "--expires", args.expires.isoformat()]
-            if args.reactivate:
-                command.append("--reactivate")
-        subprocess.run(command, check=True)
-        expected = path.read_text(encoding="utf-8")
-        if policy(args.site, dict(before=previous, after=expected)) != expected:
-            raise RuntimeError("Installed verifier grant differs")
-        print(args.site, "policy read back", "unchanged" if previous == expected else "updated")
+
+    previous = remote_policy(args.site)
+    if args.revoke:
+        expected = revoke_grant(previous, args.revoke)
+    else:
+        expected = reconcile_policy(
+            previous,
+            environment=args.site,
+            issuer=GITHUB_ISSUER,
+            owner="Laplace-Operations",
+            workspace="deployment-verification",
+            purpose="deployment verification",
+            scopes=["runtime.read"],
+            expires_at=args.expires,
+            reactivate=args.reactivate,
+        )
+    if remote_policy(args.site, dict(before=previous, after=expected)) != expected:
+        raise RuntimeError("Installed verifier grant differs")
+    print(args.site, "policy read back", "unchanged" if previous == expected else "updated")
+    if not args.revoke:
+        state = write_github_binding(args.site, json.loads(expected))
+        print(args.site, "GitHub delivery binding read back", state)
 
 
 if __name__ == "__main__":

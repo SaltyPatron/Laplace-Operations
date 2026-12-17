@@ -31,7 +31,6 @@ on:
       - 'installation/storage.py'
       - 'installation/database-storage.py'
       - 'secrets/enroll-delivery.py'
-      - 'secrets/workload-identity.py'
       - 'verify-admitted-data.py'
       - 'sql/verify-admitted-data.sql'
       - '**/*.ps1'

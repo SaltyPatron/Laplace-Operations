@@ -61,7 +61,6 @@ USAGE
   pwsh -File setup.ps1 tree-sitter      Build and verify the pinned grammar generator and its isolated Rust SDK
   pwsh -File setup.ps1 repair-postgres  Repair codec DLLs and service startup; verify the original cluster (no database reset)
   pwsh -File setup.ps1 repair-postgres -Check  Inspect the selected service and required repair without changing it
-  pwsh -File setup.ps1 secrets-agents   Configure or check OpenBao secrets agents
 
 Once setup.ps1 has been run once, use 'laplace-ops' from any directory for daily builds, database maintenance, IIS, and deployments.
 '@ | Write-Host
@@ -70,11 +69,6 @@ Once setup.ps1 has been run once, use 'laplace-ops' from any directory for daily
 if ($Parts.Count -eq 1 -and $Parts[0] -in @('clean','cleanup')) {
     $cleanupOperation=if($Check){'storage'}else{'clean'}
     & "$PSScriptRoot/laplace.ps1" $cleanupOperation -Installation $Installation
-    return
-}
-if ($Parts.Count -eq 1 -and $Parts[0] -eq 'secrets-agents') {
-    if (-not $Installation) { $Installation = Join-Path $PSScriptRoot ('installation/'+$env:COMPUTERNAME.ToLowerInvariant()+'-secrets-agents.json') }
-    & "$PSScriptRoot/secrets/upgrade-agents.ps1" -Installation $Installation -Check:$Check
     return
 }
 if ($Parts.Count -eq 1 -and $Parts[0] -eq 'client') {

@@ -54,7 +54,6 @@ if(-not $packaged){
 $stamp = if ($RunId) { $RunId } else { [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8) }
 $work = Join-Path $env:LAPLACE_WORK "operations/desktop-run-$stamp"
 [void](New-Item -ItemType Directory -Path $work -Force)
-$root = "kv/hosts/$($config.client)"
 $records = Get-DevelopmentSecrets $config
 function Connection($Record, [string]$Database, [string]$Role) {
     if($config.PSObject.Properties['authentication'] -and $config.authentication -eq 'sspi'){
@@ -62,7 +61,7 @@ function Connection($Record, [string]$Database, [string]$Role) {
         return New-LaplaceWindowsDatabaseConnection @{host=$config.database_host;port=$config.port;database=$Database;role=$Role;pool_max=$config.pool_max;authentication='sspi';root_certificate=$config.root_certificate}
     }
     if ($Record.database_host -ne $config.database_host -or $Record.database -ne $Database -or $Record.role -ne $Role -or $Record.port -ne $config.port) {
-        throw 'OpenBao selection differs from the declared development installation.'
+        throw 'Local secret selection differs from the declared development installation.'
     }
     if ($Record.password -notmatch '^[0-9a-f]{64}$' -or $Record.database_host -notmatch '^[a-zA-Z0-9._-]+$' -or $Role -notmatch '^[a-z][a-z0-9_-]*$' -or $Database -notmatch '^[a-z][a-z0-9_-]*$') {
         throw 'Invalid development database credential contract.'
@@ -75,14 +74,16 @@ $env:LAPLACE_DB = Connection $records.substrate $config.substrate_database $conf
 $env:LAPLACE_APP_DB = Connection $records.appdb $config.application_database $config.application_role
 foreach($item in @(Get-ChildItem Env: | Where-Object Name -Like 'PG*')){Remove-Item -LiteralPath ('Env:'+$item.Name)}
 $env:LAPLACE_OPERATOR_TOKEN = $records.'laplace-api'.operator_token
-if (-not $env:LAPLACE_OPERATOR_TOKEN) { throw 'Development operator identity is missing; run development/configure.ps1.' }
+if (-not $env:LAPLACE_OPERATOR_TOKEN) { throw 'Development operator identity is missing from the local DPAPI store.' }
 $identity = $records.identity
-foreach ($provider in 'google','microsoft') {
-    $id = $identity."${provider}_client_id"; $secret = $identity."${provider}_client_secret"
-    if ([bool]$id -ne [bool]$secret) { throw "Incomplete $provider identity in $($config.identity_reference)" }
-    if ($id) {
-        [Environment]::SetEnvironmentVariable("LAPLACE_AUTH_$($provider.ToUpperInvariant())_CLIENT_ID", $id, 'Process')
-        [Environment]::SetEnvironmentVariable("LAPLACE_AUTH_$($provider.ToUpperInvariant())_CLIENT_SECRET", $secret, 'Process')
+if ($identity) {
+    foreach ($provider in 'google','microsoft') {
+        $id = $identity."${provider}_client_id"; $secret = $identity."${provider}_client_secret"
+        if ([bool]$id -ne [bool]$secret) { throw "Incomplete $provider identity in local desktop secrets store." }
+        if ($id) {
+            [Environment]::SetEnvironmentVariable("LAPLACE_AUTH_$($provider.ToUpperInvariant())_CLIENT_ID", $id, 'Process')
+            [Environment]::SetEnvironmentVariable("LAPLACE_AUTH_$($provider.ToUpperInvariant())_CLIENT_SECRET", $secret, 'Process')
+        }
     }
 }
 $identity = $null; $secret = $null; $records = $null
@@ -92,12 +93,12 @@ $env:LAPLACE_API_PORT = [string]$apiPort
 $env:LAPLACE_PUBLIC_BASE_URL = "http://localhost:$apiPort"
 $env:LAPLACE_DATA_PROTECTION_KEYS = Initialize-DevelopmentKeyRing
 $env:LAPLACE_WORKLOAD_POLICY_FILE = Join-Path (Split-Path $env:LAPLACE_DATA_PROTECTION_KEYS) 'workloads.json'
-Remove-Item Env:LAPLACE_AUTH_DEV_PRINCIPAL,Env:LAPLACE_API_KEY,Env:LAPLACE_API_KEY_FILE,Env:LAPLACE_VERIFICATION_TOKEN,Env:BAO_TOKEN,Env:VAULT_TOKEN -ErrorAction SilentlyContinue
+Remove-Item Env:LAPLACE_AUTH_DEV_PRINCIPAL,Env:LAPLACE_API_KEY,Env:LAPLACE_API_KEY_FILE,Env:LAPLACE_VERIFICATION_TOKEN -ErrorAction SilentlyContinue
 $receipt = [ordered]@{ source=$SourcePath; revision=(& git -C $SourcePath rev-parse HEAD); dirty_source=[bool]@(& git -C $SourcePath status --porcelain --untracked-files=no);
     build_root=$env:LAPLACE_BUILD_ROOT; base_url=$env:LAPLACE_PUBLIC_BASE_URL; substrate_database=$config.substrate_database;
     application_database=$config.application_database; database_host=$config.database_host; substrate_role=$config.substrate_role;
     application_role=$config.application_role; pool_max_per_serving_datasource=$config.pool_max;
-    credential_reference=$root; started_utc=[DateTime]::UtcNow.ToString('o'); status='failed' }
+    credential_source='dpapi-local'; started_utc=[DateTime]::UtcNow.ToString('o'); status='failed' }
 $process = $null
 try {
     $process = Start-Process -FilePath (Get-Command dotnet).Source -ArgumentList @(('"' + $api + '"')) -WorkingDirectory $app -WindowStyle Hidden -PassThru `

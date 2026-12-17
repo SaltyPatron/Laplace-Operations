@@ -5,10 +5,8 @@
 #   sudo ./setup.sh access     one part, or several: volumes | packages | rights | kernel | deps | cluster | settings | access |
 #                              appdb | backup | site | runtime | modular | restart-controller | agents | shared | locks | logging | idlestop | report
 #   sudo ./setup.sh machine    public declaration permissions only; no packages, database or service changes
-#   sudo ./setup.sh secrets-stack  converge the existing hart-server Vaultwarden/OpenBao stack; not part of all
-#   sudo ./setup.sh secrets-recover recover nginx and unseal existing Bao from its private escrow; no initialization
-#   sudo ./setup.sh secrets-backup install the backup job only and run a checked backup; not part of all
-#   sudo ./setup.sh secrets-client refresh the declared app DB credentials through this host's Bao AppRole; install timer
+#   sudo ./setup.sh secrets-client  verify host-local app DB credentials and sync consumer .pgpass files; install timer
+#   sudo ./setup.sh database-client verify host-local substrate credentials and native fingerprint; install timer
 #   sudo ./setup.sh chess      the chess lab's engines, conductor, networks and books (chess/provision.sh); not part of all
 #   sudo ./setup.sh shares     the SMB shares for the development machine (LAPLACE_SHARES); not part of all
 #   sudo ./setup.sh landing    where other hosts' backups land (LAPLACE_LANDING, backup/landing.keys): part of all on the
@@ -38,10 +36,6 @@ if [[ ${1:-} == operator ]]; then
   echo "Installed laplace-ops in $HOME/.local/bin"
   exit 0
 fi
-if [[ ${1:-} == secrets-recover ]]; then
-  shift
-  exec bash "$here/secrets/recover.sh" "$@"
-fi
 if [[ ${1:-} == nginx-repair ]]; then
   shift
   exec bash "$here/network/repair-nginx.sh" "$@"
@@ -49,10 +43,6 @@ fi
 if [[ ${1:-} == tailscale-dns ]]; then
   shift
   exec bash "$here/network/tailscale-dns.sh" "$@"
-fi
-if [[ ${1:-} == secrets-protection ]]; then
-  shift
-  exec python3 "$here/secrets/protection.py" "$@"
 fi
 # Repair has its own complete preflight and host lock before any mutation.
 if [[ ${1:-} == repair ]]; then
@@ -78,7 +68,10 @@ fi
 . "$here/installation/setup-flow.sh"
 # A database connection is a consumer, not a request to create another cluster.
 # Monorepo workload setup is owned by Laplace/deploy/linux/site-host.sh.
-if [[ -n ${LAPLACE_APP_PGDATA:-} && $LAPLACE_APP_PGDATA != "$LAPLACE_PGDATA" ]]; then
+# Remote-substrate hosts (e.g. hart-prod connecting to hart-server) have no local
+# substrate cluster, so LAPLACE_APP_PGDATA is independent of LAPLACE_PGDATA there.
+if [[ -n ${LAPLACE_APP_PGDATA:-} && $LAPLACE_APP_PGDATA != "$LAPLACE_PGDATA" ]] &&
+   [[ -z ${LAPLACE_PGHOST:-} || ${LAPLACE_PGHOST} == /* || ${LAPLACE_PGHOST} == 127.0.0.1 || ${LAPLACE_PGHOST} == localhost || ${LAPLACE_PGHOST} == ::1 ]]; then
   echo 'Application databases must use the selected PostgreSQL cluster; reconcile machine.env before setup.' >&2
   exit 2
 fi
@@ -728,28 +721,25 @@ PRUNE
   say "room" "$(df -h --output=avail,pcent "$L" | tail -1 | awk '{print $1" free, "$2" used"}') on $(df --output=target "$L" | tail -1)"
 }
 
-secrets-stack(){ part "secrets stack"; bash "$here/secrets/install.sh"; }
-secrets-backup(){ part "secrets backups"; bash "$here/secrets/install-backup.sh"; }
-secrets-client(){ part "OpenBao application database credentials"
+secrets-client(){ part "host-local application database credentials"
   [[ -n ${LAPLACE_APP_DBNAME:-} ]] || { echo 'No application database declared on this host'; return 1; }
-  local host=${LAPLACE_BAO_APPDB_HOST:-$(hostname -s)} credentials=${LAPLACE_BAO_CREDENTIALS:-/etc/laplace/approle.json}
+  local host=${LAPLACE_DATABASE_HOST_LABEL:-$(hostname -s)}
   local connect_host=${LAPLACE_APP_PGHOST:-127.0.0.1} u h
-  [[ -r $credentials ]] || { echo "Host AppRole credentials required at $credentials"; return 1; }
   local destinations=(/etc/laplace/pgpass)
   for u in $(operators); do h=$(getent passwd "$u" | cut -d: -f6); [[ ! -f $h/.pgpass ]] || destinations+=("$h/.pgpass"); done
-  # Validate the record and DB authentication before installing recurring work.
-  bash "$here/secrets/appdb-sync.sh" "$host" "$credentials" "$connect_host" "${destinations[@]}"
+  # Verify host-local DB authentication before installing recurring work.
+  bash "$here/secrets/appdb-sync.sh" "$host" "$connect_host" "${destinations[@]}"
   install -d -m 755 /usr/local/libexec
   install -m 755 "$here/secrets/appdb-sync.sh" /usr/local/libexec/laplace-appdb-secrets
   {
-    printf '#!/bin/bash\nset -euo pipefail\nexport BAO_ADDR=%q\nexec /usr/local/libexec/laplace-appdb-secrets ' "${BAO_ADDR:-https://openbao.hartonomous.com}"
-    printf '%q ' "$host" "$credentials" "$connect_host" "${destinations[@]}"
+    printf '#!/bin/bash\nset -euo pipefail\nexec /usr/local/libexec/laplace-appdb-secrets '
+    printf '%q ' "$host" "$connect_host" "${destinations[@]}"
     printf '\n'
   } > /usr/local/libexec/laplace-appdb-secrets-refresh
   chmod 755 /usr/local/libexec/laplace-appdb-secrets-refresh
   cat > /etc/systemd/system/laplace-appdb-secrets.service <<'UNIT'
 [Unit]
-Description=Refresh application database credentials from the host OpenBao AppRole
+Description=Verify host-local application database credentials and sync consumer pgpass files
 Wants=network-online.target
 After=network-online.target
 [Service]
@@ -761,7 +751,7 @@ PrivateTmp=true
 UNIT
   cat > /etc/systemd/system/laplace-appdb-secrets.timer <<'TIMER'
 [Unit]
-Description=Refresh application database credentials from OpenBao
+Description=Verify host-local application database credentials every fifteen minutes
 [Timer]
 OnBootSec=2min
 OnUnitActiveSec=15min
@@ -771,26 +761,23 @@ WantedBy=timers.target
 TIMER
   systemctl daemon-reload
   systemctl enable --now laplace-appdb-secrets.timer
-  say 'OpenBao appdb refresh' 'authentication verified; timer enabled; each invocation uses and revokes a scoped token'
+  say 'host-local appdb sync' 'authentication verified; timer enabled'
 }
 
-database-client(){ part 'OpenBao substrate credentials'
+database-client(){ part 'host-local substrate credentials'
   local sync_source
   sync_source=$(python3 "$here/installation/runtime.py" --print-database-sync) || return 1
-  local host=${LAPLACE_BAO_DATABASE_HOST:-$(hostname -s)}
-  local credentials=${LAPLACE_BAO_RUNTIME_CREDENTIALS:-${LAPLACE_BAO_CREDENTIALS:-/etc/laplace/approle.json}}
-  local address=${BAO_ADDR:-https://openbao.hartonomous.com}
+  local host=${LAPLACE_DATABASE_HOST_LABEL:-$(hostname -s)}
   local prefix=${LAPLACE_INSTALL_PREFIX:-/opt/laplace}
   local machine=${LAPLACE_MACHINE_ENV:-/etc/laplace/machine.env}
-  local -a args=(--host "$host" --credentials "$credentials" --user "${LAPLACE_API_USER:-$LAPLACE_AGENT_USER}"
-    --prefix "$prefix" --machine-file "$machine" --bao-address "$address"
+  local -a args=(--host "$host" --user "${LAPLACE_API_USER:-$LAPLACE_AGENT_USER}"
+    --prefix "$prefix" --machine-file "$machine"
     --lock "${LAPLACE_HOST_LOCK:-/run/lock/laplace/host-resource.lock}")
   if [[ -n ${LAPLACE_RUNTIME_DB_ROOT_CERTIFICATE:-} ]]; then
     args+=(--root-certificate "$LAPLACE_RUNTIME_DB_ROOT_CERTIFICATE")
   fi
-  if [[ -n ${LAPLACE_BAO_APP_RUNTIME_RECORD:-} ]]; then
-    args+=(--application-record "$LAPLACE_BAO_APP_RUNTIME_RECORD" --restart-on-change
-      --verification-base "${LAPLACE_API_VERIFICATION_URL:-${LAPLACE_PUBLIC_BASE_URL:?API verification origin is required}}")
+  if [[ -n ${LAPLACE_APP_RUNTIME_DB:-} ]]; then
+    args+=(--verify-application)
   fi
   python3 "$sync_source" "${args[@]}"
   # Credential verification precedes retirement of the previous refresh owner.
@@ -810,7 +797,7 @@ database-client(){ part 'OpenBao substrate credentials'
   chmod 755 /usr/local/libexec/laplace-database-refresh
   cat > /etc/systemd/system/laplace-database-refresh.service <<'UNIT'
 [Unit]
-Description=Refresh Laplace substrate credential through OpenBao
+Description=Verify Laplace host-local substrate credential and native Tier-0 alignment
 After=network-online.target
 Wants=network-online.target
 [Service]
@@ -822,7 +809,7 @@ UMask=0077
 UNIT
   cat > /etc/systemd/system/laplace-database-refresh.timer <<'TIMER'
 [Unit]
-Description=Refresh Laplace substrate credentials every fifteen minutes
+Description=Verify Laplace substrate credentials every fifteen minutes
 [Timer]
 OnBootSec=2min
 OnUnitActiveSec=15min
@@ -832,7 +819,7 @@ WantedBy=timers.target
 TIMER
   systemctl daemon-reload
   systemctl enable --now laplace-database-refresh.timer
-  say 'Substrate credential refresh' 'database authentication and native receipt verified; existing AppRole session revoked'
+  say 'Substrate credential verification' 'host-local database authentication and native receipt verified'
 }
 
 report(){ part report

@@ -5,7 +5,7 @@
   "log_archive_directory": "/logs/hart-server/archive",
   "storage_report_roots": ["/var", "/logs", "/hosting"],
   "required_mounts": ["/repos", "/data/pgdata", "/backup", "/hosting"],
-  "required_services": ["pgdata", "laplace-api", "laplace-modular-mcp", "openbao", "nginx"],
+  "required_services": ["pgdata", "laplace-api", "laplace-modular-mcp", "nginx"],
   "machine": {
     "LAPLACE_SRC": "/repos/src",
     "LAPLACE_BUILD": "/repos/build",
@@ -34,12 +34,6 @@
   "backup": {
     "landing": "/backup/laplace/hart-prod",
     "source_database": "laplace-app",
-    "pgsocket": "/tmp",
-    "secrets_directory": "/backup/secrets",
-    "vaultwarden_data": "/hosting/vaultwarden/data",
-    "snapshot_token": "/etc/openbao/snapshot.token",
-    "bao_address": "http://127.0.0.1:8200",
-    "backup_mount": "/backup",
-    "data_mount": "/hosting"
+    "pgsocket": "/tmp"
   }
 }

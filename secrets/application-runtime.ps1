@@ -32,51 +32,13 @@ $targets = Get-Content -LiteralPath $Installation -Raw | ConvertFrom-Json -AsHas
 if (-not $targets.ContainsKey($Target)) { throw 'No application runtime installation declared for this target.' }
 $config = $targets[$Target]
 $repository = Get-LaplaceRuntimeRepository
-$root = "kv/hosts/$($config.host)"
 if($Phase -in 'verify','resources-check'){
     $request=New-ApplicationRuntimeVerification $config $repository $Phase
     $command=($request.arguments|ForEach-Object {Sh $_}) -join ' '
     Invoke-Program ssh @('-o','BatchMode=yes',$config.host,$command) $request.payload -TimeoutSeconds 300
     return
 }
-# Resolve every input before writing policy, enrolling a host or changing credentials.
 $sources = @(Get-ApplicationRuntimeFiles -Repository $repository -Phase $Phase)
-if ($Phase -eq 'prepare') {
-    if ($config.bao_role -notmatch '^[a-z][a-z0-9_-]*$' -or $config.host -notmatch '^[a-zA-Z0-9._-]+$' -or $config.record -notmatch '^[a-z][a-z0-9_-]*$') {
-        throw 'Invalid workload policy declaration.'
-    }
-    # KV-v2 data endpoints are explicit; no host wildcard, migration credential,
-    # metadata listing, credential writes or shared-secret access is granted.
-    $policy = "path `"kv/data/hosts/$($config.host)/substrate`" { capabilities = [`"read`"] }`npath `"kv/data/hosts/$($config.host)/$($config.record)`" { capabilities = [`"read`"] }`n"
-    $null = Invoke-Program bao @('policy','write',$config.bao_role,'-') $policy
-    $null = Invoke-Program bao @('write',"auth/approle/role/$($config.bao_role)","token_policies=$($config.bao_role)",'token_ttl=5m','token_max_ttl=10m','secret_id_ttl=0','secret_id_num_uses=0')
-    & ssh -o BatchMode=yes $config.host ('sudo -n test -s ' + (Sh $config.credentials))
-    $present = $LASTEXITCODE
-    if ($present -notin 0,1) { throw 'Cannot inspect the declared workload enrollment path.' }
-    if ($present -eq 1) {
-        $roleId = (Invoke-Program bao @('read','-format=json',"auth/approle/role/$($config.bao_role)/role-id") | ConvertFrom-Json).data.role_id
-        $secretId = (Invoke-Program bao @('write','-f','-format=json',"auth/approle/role/$($config.bao_role)/secret-id") | ConvertFrom-Json).data.secret_id
-        $enrollment = @{role_id=$roleId;secret_id=$secretId} | ConvertTo-Json -Compress
-        $writer = 'import os,sys; p=sys.argv[1]; fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); f=os.fdopen(fd,"w"); f.write(sys.stdin.read()); f.close()'
-        $null = Invoke-Program ssh @('-o','BatchMode=yes',$config.host,('sudo -n python3 -c ' + (Sh $writer) + ' ' + (Sh $config.credentials))) $enrollment
-        $roleId=$null; $secretId=$null; $enrollment=$null
-    }
-}
-$path = "$root/$($config.record)"
-if ($Phase -in 'prepare','activate') {
-$names = @(Invoke-Program bao @('kv','list','-format=json',$root) | ConvertFrom-Json)
-if ($config.record -notin $names) {
-    $record = @{ database_host=$config.database_host; database=$config.database; role=$config.role; port=$config.port;
-        password=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant() }
-    $null = Invoke-Program bao @('kv','put','-cas=0',$path,'-') ($record | ConvertTo-Json -Compress)
-}
-$record = (Invoke-Program bao @('kv','get','-format=json',$path) | ConvertFrom-Json).data.data
-foreach ($key in 'database_host','database','role','port') {
-    if ([string]$record.$key -ne [string]$config[$key]) { throw 'Existing OpenBao runtime selection differs from the declared installation.' }
-}
-$config.password = $record.password
-$record = $null
-}
 $remote = $config.work.TrimEnd('/')
 $null = Invoke-Program ssh @('-o','BatchMode=yes',$config.host,('sudo -n install -d -o "$(id -un)" -- ' + (Sh $remote)))
 foreach ($source in $sources) {
@@ -84,12 +46,55 @@ foreach ($source in $sources) {
     & scp $source "$($config.host):$remote/$file"
     if ($LASTEXITCODE) { throw "Cannot transfer runtime installer $file" }
 }
+if ($Phase -in 'prepare','activate') {
+    $reader = @'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1]) / '.pgpass'
+prefix = f"{sys.argv[2]}:{sys.argv[3]}:{sys.argv[4]}:{sys.argv[5]}:"
+if p.is_file():
+    for line in p.read_text(encoding='utf-8').splitlines():
+        if line.startswith(prefix):
+            print(line[len(prefix):])
+            raise SystemExit(0)
+'@
+    $existing = (Invoke-Program ssh @('-o','BatchMode=yes',$config.host,
+        ('sudo -n python3 -c ' + (Sh $reader) + ' ' + (Sh $config.state) + ' ' +
+         (Sh $config.database_host) + ' ' + (Sh ([string]$config.port)) + ' ' +
+         (Sh $config.database) + ' ' + (Sh $config.role)))).Trim()
+    $config.password = if ($existing -match '^[0-9a-f]{64}$') { $existing } else {
+        [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+    }
+    $existing = $null
+}
 $command = (@('sudo','-n','python3',"$remote/application-runtime.py",'--phase',$Phase) | ForEach-Object { Sh $_ }) -join ' '
 Invoke-Program ssh @('-o','BatchMode=yes',$config.host,$command) ($config | ConvertTo-Json -Compress) -TimeoutSeconds 300
-$config.password = $null
 if ($Phase -eq 'prepare') {
-    $arguments = @('sudo','-n','python3',"$remote/database-sync.py",'--host',$config.host,'--credentials',$config.credentials,
+    $subReader = @'
+import json, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import importlib.util
+spec = importlib.util.spec_from_file_location('sync', pathlib.Path(sys.argv[1]) / 'database-sync.py')
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+sub, _ = mod.resolve_local_records(pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]) / 'app/laplace-api.env', pathlib.Path(sys.argv[4]) / '.pgpass', None, False)
+print(json.dumps(sub))
+'@
+    $substrate = (Invoke-Program ssh @('-o','BatchMode=yes',$config.host,
+        ('sudo -n python3 -c ' + (Sh $subReader) + ' ' + (Sh $remote) + ' ' +
+         (Sh $config.machine_file) + ' ' + (Sh $config.prefix) + ' ' + (Sh $config.state)))) | ConvertFrom-Json -AsHashtable
+    $payload = @{
+        substrate = $substrate
+        application = @{
+            database_host = $config.database_host
+            port = $config.port
+            database = $config.database
+            role = $config.role
+            password = $config.password
+        }
+    } | ConvertTo-Json -Compress
+    $arguments = @('sudo','-n','python3',"$remote/database-sync.py",'--host',$config.host,
         '--user',$config.runtime_user,'--prefix',$config.prefix,'--machine-file',$config.machine_file,
-        '--lock',$config.host_lock,'--bao-address',$config.bao_address,'--application-record',$config.record)
-    Invoke-Program ssh @('-o','BatchMode=yes',$config.host,(($arguments | ForEach-Object { Sh $_ }) -join ' '))
+        '--lock',$config.host_lock,'--credential-stdin','--verify-application')
+    Invoke-Program ssh @('-o','BatchMode=yes',$config.host,(($arguments | ForEach-Object { Sh $_ }) -join ' ')) $payload
+    $payload = $null; $substrate = $null
 }
+$config.password = $null

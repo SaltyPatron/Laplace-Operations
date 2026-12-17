@@ -1,11 +1,8 @@
 """Refusal and recovery boundaries for the privileged host repair entrypoint."""
 import hashlib
 import importlib.util
-import io
 import json
 from pathlib import Path
-import sqlite3
-import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -62,24 +59,6 @@ class RepairBoundaries(unittest.TestCase):
             created = next(s.split('"')[1] for s in statements if s.startswith('CREATE DATABASE'))
             self.assertRegex(created, '^laplace_repair_[0-9a-f]{32}$')
             self.assertIn(f'DROP DATABASE "{created}" WITH (FORCE);', statements)
-
-    def test_vaultwarden_extracts_database_without_extracting_other_paths(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / 'vaultwarden').mkdir()
-            db = root / 'source.db'
-            with sqlite3.connect(db) as connection:
-                connection.execute('CREATE TABLE proof (id INTEGER)')
-            archive = root / 'vaultwarden/vw-fixture.tar.gz'
-            with tarfile.open(archive, 'w:gz') as tar:
-                tar.add(db, arcname='./db.sqlite3')
-                bad = tarfile.TarInfo('../escape')
-                bad.size = 3
-                tar.addfile(bad, io.BytesIO(b'bad'))
-            result = repair.restore_vaultwarden(root)
-            self.assertEqual(result['sqlite_integrity'], 'ok')
-            self.assertEqual(result['tables'], 1)
-            self.assertFalse((root / 'escape').exists())
 
     def test_repair_converges_a_declared_modular_listener_credential(self):
         modular = Mock()

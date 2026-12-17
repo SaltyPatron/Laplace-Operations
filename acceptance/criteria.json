@@ -130,7 +130,7 @@
           "platform": "linux",
           "argv": ["python3", "tests/host-repair.py"],
           "timeout_seconds": 60,
-          "evidence": "Configuration conflict preservation, checksum refusal before DB access, failed-restore cleanup and safe SQLite extraction. Fixtures do not establish installed repair."
+          "evidence": "Configuration conflict preservation, checksum refusal before DB access, and failed-restore cleanup. Fixtures do not establish installed repair."
         },
         {
           "id": "host-repair-preflight",
@@ -447,10 +447,10 @@
       "depends_on": [
         "CONFIG-001"
       ],
-      "outcome": "Operator, deployment and runtime identities have explicit least-privilege access through existing OpenBao and database policies.",
+      "outcome": "Operator, deployment and runtime identities have explicit least-privilege access through GitHub OIDC, host-local signing keys, and database policies.",
       "acceptance": [
-        "Enroll the actual workload, refresh credentials without exposing them, and verify intended access plus denied unrelated access.",
-        "Demonstrate revocation/recovery; keep OpenBao/Vaultwarden placement and data intact."
+        "Enroll the actual workload, verify host-local credentials without exposing them, and verify intended access plus denied unrelated access.",
+        "Demonstrate grant revocation and recovery using protected host-local policies."
       ],
       "checks": [
         {
@@ -522,14 +522,14 @@
           "platform": "linux",
           "argv": ["python3", "installation/runtime.py", "--check"],
           "timeout_seconds": 60,
-          "evidence": "Checks the declared installation without activation. Existing private enrollment reports requires_privileged_check for a non-root caller; root also verifies AppRole login and scoped reads. Privileged setup must separately issue a passed runtime installation receipt."
+          "evidence": "Checks the declared installation without activation. Existing private credentials report requires_privileged_check for a non-root caller; root also verifies host-local database authentication. Privileged setup must separately issue a passed runtime installation receipt."
         },
         {
           "id": "production-runtime-identity",
           "platform": "windows",
           "argv": ["pwsh", "-NoProfile", "-File", "secrets/application-runtime.ps1", "-Phase", "verify", "-Target", "production"],
           "timeout_seconds": 120,
-          "evidence": "Live API OS/database boundaries, two-record read-only workload AppRole, refused migration/shared secrets and denied use after token revocation. Does not establish runner isolation or password-rotation recovery."
+          "evidence": "Live API OS/database boundaries, private runtime .pgpass, refused migration/shared credentials, and denied DDL/impersonation/cross-database access."
         },
         {
           "id": "desktop-enrollment-storage",
@@ -550,14 +550,14 @@
           "platform": "windows",
           "argv": ["pwsh", "-NoProfile", "-File", "development/verify-enrollment.ps1"],
           "timeout_seconds": 120,
-          "evidence": "Actual encrypted workload enrollment: read the declared records without operator authentication (two API/OAuth records for local SSPI, four with remote database credentials); verify read-only capabilities, deny another host credential, revoke a token and authenticate a fresh session."
+          "evidence": "Actual encrypted local DPAPI secrets store and RSA-2048 verifier key: verify private ACLs, readable local records, and signed assertion matching workloads.json."
         },
         {
           "id": "desktop-database-identities",
           "platform": "windows",
           "argv": ["pwsh", "-NoProfile", "-File", "development/verify-identities.ps1"],
           "timeout_seconds": 120,
-          "evidence": "Actual desktop runtime logins: permitted data reads, denied administrator impersonation and application DDL, denied cross-database connections. Does not establish OpenBao policy revocation."
+          "evidence": "Actual desktop runtime logins: permitted data reads, denied administrator impersonation and application DDL, denied cross-database connections."
         }
       ]
     },
@@ -584,14 +584,7 @@
           "platform": "linux",
           "argv": ["bash", "tests/nginx-boot.sh"],
           "timeout_seconds": 60,
-          "evidence": "Real nginx under the user's systemd manager with the shipped unit policy: failed startup, automatic retry and HTTP 200 over an isolated Unix socket. Does not establish installed HTTPS routing or OpenBao unseal."
-        },
-        {
-          "id": "secrets-sealed-recovery",
-          "platform": "linux",
-          "argv": ["bash", "tests/secrets-recovery.sh"],
-          "timeout_seconds": 30,
-          "evidence": "Shipped recovery function with isolated loopback transport: threshold shares via stdin, no root token, no initialization, already-unsealed no-op, rejected share stops, unsafe escrow refusal. Live root recovery and authenticated login remain separate evidence."
+          "evidence": "Real nginx under the user's systemd manager with the shipped unit policy: failed startup, automatic retry and HTTP 200 over an isolated Unix socket. Does not establish installed HTTPS routing."
         },
         {
           "id": "browser-routes",
@@ -658,13 +651,6 @@
           "platform": "any",
           "argv": null,
           "evidence": "Actual restore/recovery operation receipts without overwriting serving data."
-        },
-        {
-          "id": "secrets-backup-isolation",
-          "platform": "linux",
-          "argv": ["bash", "tests/secrets-backup.sh"],
-          "timeout_seconds": 60,
-          "evidence": "Isolated SQLite restores and snapshot transport fixtures: each healthy store remains backed up during six failures of the other store; incomplete runs fail without pruning preceding backups; a recovered pair succeeds. Not a live secrets restore drill."
         },
         {
           "id": "application-recovery",

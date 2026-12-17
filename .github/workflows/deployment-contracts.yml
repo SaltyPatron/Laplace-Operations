@@ -117,9 +117,7 @@ jobs:
           bash tests/deployment-readback.sh
           bash tests/deployment-reads.sh
           bash tests/fingerprint-comparison.sh
-          ruby tests/secrets-setup.rb
           bash tests/appdb-secrets.sh
-          bash tests/secrets-recovery.sh
           LAPLACE_MONOREPO="$GITHUB_WORKSPACE/Laplace" python3 -B acceptance/runtime_check.py --suite
           python3 tests/dependency-revisions.py
           python3 -B tests/source-revision.py
@@ -147,18 +145,5 @@ jobs:
         with:
           name: acceptance-linux-${{ github.sha }}
           path: ${{ runner.temp }}/acceptance-linux.json
-          if-no-files-found: warn
-          retention-days: 1
-      - name: Require the host's SQLite for backup recovery checks
-        run: sqlite3 --version
-      - name: Check secrets backup failure and recovery behavior
-        run: TMPDIR="$RUNNER_TEMP" pwsh -NoProfile -File acceptance/verify.ps1 -Check secrets-backup-isolation -Output "$RUNNER_TEMP/acceptance-secrets-backup.json"
-      - name: Preserve secrets backup acceptance evidence
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: acceptance-secrets-backup-${{ github.sha }}
-          path: ${{ runner.temp }}/acceptance-secrets-backup.json
           if-no-files-found: warn
           retention-days: 1

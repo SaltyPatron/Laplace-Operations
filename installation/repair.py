@@ -13,11 +13,8 @@ import shlex
 import shutil
 import socket
 import stat
-import sqlite3
 import subprocess
 import sys
-import tarfile
-import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -252,30 +249,6 @@ def restore_landing(config):
             sql(f'DROP DATABASE "{database}" WITH (FORCE);')
 
 
-def restore_vaultwarden(directory):
-    archives = list((directory / 'vaultwarden').glob('vw-*.tar.gz'))
-    if not archives:
-        raise ValueError('No Vaultwarden backup available')
-    archive = max(archives, key=lambda p: p.stat().st_mtime_ns)
-    with tempfile.TemporaryDirectory(prefix='.restore-', dir=directory) as temporary:
-        database = Path(temporary) / 'db.sqlite3'
-        with tarfile.open(archive, 'r:gz') as tar:
-            members = [m for m in tar.getmembers() if m.name in ('db.sqlite3', './db.sqlite3')]
-            if len(members) != 1 or not members[0].isfile():
-                raise ValueError('Vaultwarden archive must contain one regular database file')
-            with tar.extractfile(members[0]) as source, database.open('wb') as target:
-                import shutil
-                shutil.copyfileobj(source, target)
-        with sqlite3.connect(f'file:{database}?mode=ro', uri=True) as connection:
-            if connection.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
-                raise ValueError('Restored Vaultwarden database failed its integrity check')
-            tables = connection.execute("SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
-            if not tables:
-                raise ValueError('Restored Vaultwarden database has no tables')
-        return {'archive': str(archive), 'sha256': digest(archive), 'sqlite_integrity': 'ok', 'tables': tables,
-                'scope': 'extracted SQLite integrity; full Vaultwarden and OpenBao recovery remain separate'}
-
-
 def converge_modular_listener():
     """The modular listener token is declared installation state. Repair closes it the same way install does."""
     modular = load_module('modular_listener', ROOT / 'installation/modular.py')
@@ -339,14 +312,6 @@ def main():
                 result['machine_configuration'] = 'installed'
                 print('Checking the landed application backup by restoring into a disposable database...', flush=True)
                 result['landed_application_backup'] = restore_landing(config)
-                print('Repairing the existing secrets backup job and taking a checked backup...', flush=True)
-                backup = config['backup']
-                environment = dict(os.environ, SECRETS_BACKUP_DIR=backup['secrets_directory'],
-                    VAULTWARDEN_DATA_DIR=backup['vaultwarden_data'], BAO_SNAPSHOT_TOKEN_FILE=backup['snapshot_token'],
-                    BAO_ADDR=backup['bao_address'], SECRETS_BACKUP_MOUNT=backup['backup_mount'],
-                    SECRETS_DATA_MOUNT=backup['data_mount'])
-                checked(['bash', str(ROOT / 'secrets/install-backup.sh')], env=environment, timeout=300)
-                result['vaultwarden_archive'] = restore_vaultwarden(Path(config['backup']['secrets_directory']))
                 for service in config['required_services']:
                     checked(['systemctl', 'is-active', '--quiet', service], timeout=10)
                 result['status'] = 'passed'

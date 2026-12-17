@@ -6,13 +6,11 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/../secrets/process.ps1"
 $entry=(Resolve-Path "$PSScriptRoot/../laplace.ps1").Path
 $savedPort=$env:LAPLACE_API_PORT
-$savedToken=$env:BAO_TOKEN
 $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
 $listener.Start()
 $port=$listener.LocalEndpoint.Port
 $listener.Stop()
 $env:LAPLACE_API_PORT=[string]$port
-$env:BAO_TOKEN='invalid-operator-token-for-workload-identity-test'
 $receiptPath=$null
 $originalReceipt=$null
 function Operation([string]$Name) { Invoke-Program pwsh @('-NoProfile','-File',$entry,$Name,'-Target','desktop') -TimeoutSeconds 210 }
@@ -66,5 +64,4 @@ try {
         $null=Operation stop
     }
     $env:LAPLACE_API_PORT=$savedPort
-    $env:BAO_TOKEN=$savedToken
 }

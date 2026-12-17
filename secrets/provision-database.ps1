@@ -11,43 +11,44 @@ param(
     [ValidateRange(1,65535)][int]$Port = 5432,
     [ValidatePattern('^[a-z][a-z0-9_-]*$')][string]$Role = 'laplace_runtime',
     [string]$HostLock = '/run/lock/laplace/host-resource.lock',
-    [switch]$AllowTargetChange
+    [string]$RuntimeUser = 'laplace-api',
+    [string]$Prefix = '/opt/laplace',
+    [string]$MachineFile = '/etc/laplace/machine.env',
+    [string]$VerificationBase = '',
+    [string]$RootCertificate = '',
+    [switch]$Select
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/process.ps1"
 . "$PSScriptRoot/../installation/runtime-source.ps1"
+function Sh([string]$Value) { "'" + $Value.Replace("'", "'\''") + "'" }
 $roleSource = Get-LaplaceRuntimeSource -Name database-role.py
 $null = [Net.IPAddress]::Parse($ClientAddress)
-$path = "kv/hosts/$ClientHost/substrate"
-$names = Invoke-Program bao @('kv','list','-format=json',"kv/hosts/$ClientHost") | ConvertFrom-Json
-if ('substrate' -notin @($names)) {
-    $record = @{
-        database_host = $DatabaseHost; database = $Database; role = $Role; port = $Port
-        password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
-    }
-    $null = Invoke-Program bao @('kv','put','-cas=0',$path,'-') ($record | ConvertTo-Json -Compress)
+if ($Select -and -not $VerificationBase) {
+    throw '-Select requires -VerificationBase (HTTPS or loopback API origin).'
 }
-$current = (Invoke-Program bao @('kv','get','-format=json',$path) | ConvertFrom-Json).data
-$record = $current.data
-$version = [int]$current.metadata.version
-$selectionChanged = ($record.database_host -ne $DatabaseHost -or $record.database -ne $Database -or $record.role -ne $Role -or [int]$record.port -ne $Port)
-if ($selectionChanged -and -not $AllowTargetChange) {
-    throw 'Existing substrate credential names a different selection; refusing implicit replacement. Use secrets/substrate-reconciler.ps1 -Phase reconcile for automated RBAC target switching, or pass -AllowTargetChange explicitly.'
-}
+$password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
 $payload = @{
-    database = $Database; role = $Role; password = $record.password; client_address = $ClientAddress
+    database = $Database; role = $Role; password = $password; client_address = $ClientAddress
     psql = $PsqlPath; admin_socket = $AdminSocket; admin_role = $AdminRole; lock = $HostLock; port = $Port
 }
 $program = [Convert]::ToBase64String([IO.File]::ReadAllBytes($roleSource))
 $command = "python3 -c 'import base64;exec(base64.b64decode(`"$program`"))'"
 Invoke-Program ssh @('-o','BatchMode=yes','-o','ConnectTimeout=10',$DatabaseHost,$command) ($payload | ConvertTo-Json -Compress)
-if ($selectionChanged -and $AllowTargetChange) {
-    $updated = @{
-        database_host = $DatabaseHost; database = $Database; role = $Role; port = $Port
-        password = $record.password
+$syncPayload = @{
+    substrate = @{
+        database_host = $DatabaseHost
+        port = $Port
+        database = $Database
+        role = $Role
+        password = $password
     }
-    $null = Invoke-Program bao @('kv','put',"-cas=$version",$path,'-') ($updated | ConvertTo-Json -Compress)
-    $updated = $null
-}
-$payload = $null; $record = $null; $current = $null
-Write-Output "Substrate credential stored at $path; install it on the consumer before selecting this target."
+} | ConvertTo-Json -Compress
+$syncArgs = @('sudo','-n','python3','/usr/local/libexec/laplace-database-sync.py',
+    '--host',$ClientHost,'--user',$RuntimeUser,'--prefix',$Prefix,'--machine-file',$MachineFile,
+    '--lock',$HostLock,'--credential-stdin')
+if ($RootCertificate) { $syncArgs += @('--root-certificate',$RootCertificate) }
+if ($Select) { $syncArgs += @('--select','--verification-base',$VerificationBase) }
+Invoke-Program ssh @('-o','BatchMode=yes','-o','ConnectTimeout=10',$ClientHost,(($syncArgs | ForEach-Object { Sh $_ }) -join ' ')) $syncPayload -TimeoutSeconds 120
+$payload = $null; $syncPayload = $null; $password = $null
+Write-Output "Provisioned $Role on ${DatabaseHost}:${Port}/$Database and synchronized host-local credentials on $ClientHost."

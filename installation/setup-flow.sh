@@ -7,7 +7,7 @@ setup_dispatch() {
   ((${#parts[@]})) || parts=(all)
   for p in "${parts[@]}"; do
     case $p in
-      all|drop|rights|volumes|packages|kernel|deps|cluster|postgres|restart-controller|settings|access|appdb|backup|site|runtime|modular|agents|shared|locks|logging|idlestop|report|chess|shares|landing|secrets-stack|secrets-backup|secrets-client|database-client) ;;
+      all|drop|rights|volumes|packages|kernel|deps|cluster|postgres|restart-controller|settings|access|appdb|backup|site|runtime|modular|agents|shared|locks|logging|idlestop|report|chess|shares|landing|secrets-client|database-client) ;;
       *) echo "Unknown setup stage: $p" >&2; return 2 ;;
     esac
   done
@@ -16,7 +16,6 @@ setup_dispatch() {
       all)
         volumes; packages; rights; kernel; deps; cluster; postgres; restart-controller; settings; access; appdb; backup
         landing_of_all=1; landing; landing_of_all=
-        configured_secrets
         modular; configured_site; agents; idlestop; report
         ;;
       *) "$p" ;;
@@ -27,13 +26,6 @@ setup_dispatch() {
 configured_site() {
   if [[ -n ${LAPLACE_APP_DBNAME:-} ]]; then
     site
-  fi
-}
-
-configured_secrets() {
-  if [[ -f /etc/laplace/secrets-protection.json ]]; then
-    bash "$here/secrets/recover.sh"
-    python3 "$here/secrets/protection.py" --configuration /etc/laplace/secrets-protection.json
   fi
 }
 

@@ -7,8 +7,6 @@ function Read-DevelopmentConfig([string]$Installation) {
         . "$PSScriptRoot/../laplace.env.ps1"
         $hostLower = $env:COMPUTERNAME.ToLowerInvariant()
         $c.client = $hostLower
-        $c.bao_role = "laplace-$hostLower-development"
-        $c.identity_reference = "kv/hosts/$hostLower/laplace-mono-identity"
         $c.database_host = $env:COMPUTERNAME
         $c.port = [int]$env:LAPLACE_PGPORT
         $c.psql = (Join-Path $env:LAPLACE_PG_DIR 'bin/psql.exe') -replace '\\', '/'
@@ -65,148 +63,245 @@ function Initialize-DevelopmentKeyRing {
     return $destination
 }
 
+function ConvertTo-Base64Url([byte[]]$Bytes) {
+    [Convert]::ToBase64String($Bytes).TrimEnd('=').Replace('+','-').Replace('/','_')
+}
+
 function Get-DevelopmentCredentialPath($Config) {
     if ($Config.client -notmatch '^[a-z][a-z0-9-]*$') { throw 'Invalid development client name.' }
     if ($env:LAPLACE_DEVELOPMENT_CREDENTIALS) {
         if (-not [IO.Path]::IsPathFullyQualified($env:LAPLACE_DEVELOPMENT_CREDENTIALS)) { throw 'LAPLACE_DEVELOPMENT_CREDENTIALS must be absolute.' }
         return $env:LAPLACE_DEVELOPMENT_CREDENTIALS
     }
-    Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "Laplace/credentials/$($Config.client).json"
+    Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "Laplace/credentials/$($Config.client)-local-secrets.dpapi"
 }
 
-function Get-DevelopmentBaoAddress($Config) {
-    $address = [Uri]$Config.bao_address
-    if (-not $address.IsAbsoluteUri -or $address.Scheme -ne 'https' -or $address.UserInfo -or $address.Query -or $address.Fragment -or $address.AbsolutePath -ne '/') {
-        throw 'The development Bao address must be an HTTPS origin.'
+function Get-DevelopmentVerifierKeyPath($Config) {
+    if ($Config.client -notmatch '^[a-z][a-z0-9-]*$') { throw 'Invalid development client name.' }
+    if ($env:LAPLACE_DEVELOPMENT_VERIFIER_KEY) {
+        if (-not [IO.Path]::IsPathFullyQualified($env:LAPLACE_DEVELOPMENT_VERIFIER_KEY)) { throw 'LAPLACE_DEVELOPMENT_VERIFIER_KEY must be absolute.' }
+        return $env:LAPLACE_DEVELOPMENT_VERIFIER_KEY
     }
-    $address.AbsoluteUri.TrimEnd('/')
+    Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "Laplace/credentials/$($Config.client)-verifier.dpapi"
 }
 
-function Get-DevelopmentSecretPaths($Config) {
-    $null = Get-DevelopmentCredentialPath $Config
-    if ($Config.identity_reference -notmatch '^kv/[a-zA-Z0-9_/-]+$' -or $Config.identity_reference -match '//|/\.\.?(/|$)') { throw 'Invalid shared identity record.' }
-    $paths=[ordered]@{
-        'laplace-api' = "kv/hosts/$($Config.client)/laplace-api"
-        identity = $Config.identity_reference
+function Get-DevelopmentVerifierPublicKeyPath($Config) {
+    $privatePath = Get-DevelopmentVerifierKeyPath $Config
+    if ($privatePath.EndsWith('.dpapi', [StringComparison]::OrdinalIgnoreCase)) {
+        return $privatePath.Substring(0, $privatePath.Length - 6) + '.pub.json'
     }
-    if(-not $Config.PSObject.Properties['authentication'] -or $Config.authentication -ne 'sspi'){
-        $paths.substrate="kv/hosts/$($Config.client)/substrate"
-        $paths.appdb="kv/hosts/$($Config.client)/appdb"
-    }
-    $paths
+    return $privatePath + '.pub.json'
 }
 
-function Read-DevelopmentEnrollment($Config) {
-    if (-not $IsWindows) { throw 'Desktop enrollment uses Windows user-bound DPAPI.' }
-    $path = Get-DevelopmentCredentialPath $Config
-    $secure = $null
-    try {
-        $ciphertext = Get-Content -LiteralPath $path -Raw
-        $secure = ConvertTo-SecureString $ciphertext.Trim() -ErrorAction Stop
-        $enrollment = ([Net.NetworkCredential]::new('', $secure)).Password | ConvertFrom-Json
-    } catch { throw "Cannot decrypt the desktop enrollment for this Windows user: $path" }
-    finally { if ($secure) { $secure.Dispose() } }
-    if ($enrollment.version -ne 1 -or $enrollment.client -ne $Config.client -or $enrollment.role -ne $Config.bao_role -or
-        $enrollment.address -ne (Get-DevelopmentBaoAddress $Config) -or -not $enrollment.role_id -or -not $enrollment.secret_id) {
-        throw 'The desktop enrollment does not match the declared installation.'
+function Assert-DevelopmentPrivateFile([string]$Path) {
+    if (-not $IsWindows) { throw 'Desktop credentials use Windows user-bound DPAPI.' }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing protected desktop credential file: $Path" }
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Protected credential file must not be a reparse point: $Path" }
+    $acl = Get-Acl -LiteralPath $Path
+    $allowed = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18')
+    if (-not $acl.AreAccessRulesProtected) { throw "Protected credential file inherits permissions: $Path" }
+    foreach ($entry in $acl.Access) {
+        if ($entry.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -notin $allowed) {
+            throw "Protected credential file permits an unrelated principal: $Path"
+        }
     }
-    $enrollment
 }
 
-function Write-DevelopmentEnrollment($Config, $Enrollment) {
-    if (-not $IsWindows) { throw 'Desktop enrollment uses Windows user-bound DPAPI.' }
-    $path = Get-DevelopmentCredentialPath $Config
-    [void](New-Item -ItemType Directory -Path (Split-Path $path) -Force)
-    $secure = ConvertTo-SecureString ($Enrollment | ConvertTo-Json -Compress) -AsPlainText -Force
+function Write-DevelopmentProtectedJson([string]$Path, $Payload) {
+    if (-not $IsWindows) { throw 'Desktop credentials use Windows user-bound DPAPI.' }
+    if (-not [IO.Path]::IsPathFullyQualified($Path)) { throw 'Protected credential path must be absolute.' }
+    [void](New-Item -ItemType Directory -Path (Split-Path -Parent $Path) -Force)
+    $secure = ConvertTo-SecureString ($Payload | ConvertTo-Json -Depth 8 -Compress) -AsPlainText -Force
     try { $ciphertext = ConvertFrom-SecureString $secure } finally { $secure.Dispose() }
-    # CreateNew preserves an existing enrollment. DPAPI binds ciphertext to this
+    # CreateNew preserves existing secrets. DPAPI binds ciphertext to this
     # user, and the file ACL excludes other unprivileged local accounts.
-    $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
         $acl = [Security.AccessControl.FileSecurity]::new()
         $acl.SetAccessRuleProtection($true, $false)
         foreach ($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User,
             [Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
-            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
         }
         $bytes = [Text.Encoding]::UTF8.GetBytes($ciphertext)
-        $stream.Write($bytes); $stream.Flush($true)
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush($true)
         $stream.Dispose()
-        [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($path), $acl)
+        [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($Path), $acl)
     } catch {
         $stream.Dispose()
-        Remove-Item -LiteralPath $path -Force
+        if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
         throw
     } finally { $stream.Dispose() }
 }
 
-function Invoke-DevelopmentBao($Config, [string]$Method, [string]$Path, [string]$Token = '', $Body = $null) {
-    $parameters = @{ Uri="$(Get-DevelopmentBaoAddress $Config)/v1/$Path"; Method=$Method; TimeoutSec=20; MaximumRedirection=0 }
-    if ($Token) { $parameters.Headers = @{ 'X-Vault-Token'=$Token } }
-    if ($null -ne $Body) { $parameters.ContentType='application/json'; $parameters.Body=$Body | ConvertTo-Json -Compress }
-    try { Invoke-RestMethod @parameters } catch {
-        $status = $_.Exception.Response.StatusCode.value__
-        throw "OpenBao $Method $Path failed (HTTP $status). Check the declared address, enrollment and policy."
-    }
-}
-
-function New-DevelopmentBaoSession($Config) {
-    $enrollment = Read-DevelopmentEnrollment $Config
-    $response = Invoke-DevelopmentBao $Config POST 'auth/approle/login' -Body @{role_id=$enrollment.role_id; secret_id=$enrollment.secret_id}
-    if (-not $response.auth.client_token) { throw 'OpenBao did not issue a desktop workload token.' }
-    $response.auth.client_token
-}
-
-function Get-DevelopmentWorkloadAssertion($Config,[string]$PolicyFile) {
-    if(-not (Test-Path -LiteralPath $PolicyFile -PathType Leaf)){
-        throw 'Workload policy missing. Enroll this installation with secrets/workload-identity.py.'
-    }
-    $policy=Get-Content -LiteralPath $PolicyFile -Raw|ConvertFrom-Json
-    if($policy.issuer -cne ((Get-DevelopmentBaoAddress $Config)+'/v1/identity/oidc') -or
-       $policy.role -cnotmatch '^laplace-[a-zA-Z0-9._-]+-verify$'){
-        throw 'Workload policy and enrolled OpenBao installation disagree.'
-    }
-    $session=New-DevelopmentBaoSession $Config
+function Read-DevelopmentProtectedJson([string]$Path) {
+    Assert-DevelopmentPrivateFile $Path
+    $secure = $null
     try {
-        $assertion=(Invoke-DevelopmentBao $Config GET ('identity/oidc/token/'+$policy.role) $session).data.token
-        if($assertion -cnotmatch '^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$'){
-            throw 'OpenBao did not issue a signed workload assertion.'
-        }
-        return $assertion
+        $ciphertext = Get-Content -LiteralPath $Path -Raw
+        $secure = ConvertTo-SecureString $ciphertext.Trim() -ErrorAction Stop
+        ([Net.NetworkCredential]::new('', $secure)).Password | ConvertFrom-Json
+    } catch {
+        throw "Cannot decrypt the protected desktop credential file for this Windows user: $Path"
     } finally {
-        $null=Invoke-DevelopmentBao $Config POST 'auth/token/revoke-self' $session @{}
+        if ($secure) { $secure.Dispose() }
+    }
+}
+
+function Read-DevelopmentLocalSecrets($Config) {
+    $path = Get-DevelopmentCredentialPath $Config
+    $bundle = Read-DevelopmentProtectedJson $path
+    if ($bundle.version -ne 1 -or $bundle.host -cne $Config.client) {
+        throw 'The local desktop secrets bundle does not match the declared installation.'
+    }
+    $bundle
+}
+
+function Write-DevelopmentLocalSecrets($Config, [hashtable]$Secrets) {
+    $path = Get-DevelopmentCredentialPath $Config
+    $payload = [ordered]@{
+        version = 1
+        host = $Config.client
+        updated_utc = [DateTime]::UtcNow.ToString('o')
+    }
+    foreach ($key in $Secrets.Keys) {
+        if ($key -in 'version','host','updated_utc') { continue }
+        $payload[$key] = $Secrets[$key]
+    }
+    Write-DevelopmentProtectedJson $path $payload
+}
+
+function Get-DevelopmentSecrets($Config) {
+    $bundle = Read-DevelopmentLocalSecrets $Config
+    if (-not $bundle.'laplace-api' -or -not $bundle.'laplace-api'.operator_token) {
+        throw 'Development operator credential is missing from the local DPAPI store.'
+    }
+    $records = @{
+        'laplace-api' = $bundle.'laplace-api'
+        identity = $bundle.identity
+    }
+    if (-not $Config.PSObject.Properties['authentication'] -or $Config.authentication -ne 'sspi') {
+        if (-not $bundle.substrate -or -not $bundle.appdb) {
+            throw 'Non-SSPI development requires substrate and appdb records in the local DPAPI store.'
+        }
+        $records.substrate = $bundle.substrate
+        $records.appdb = $bundle.appdb
+    }
+    $records
+}
+
+function Read-DevelopmentVerifierKey($Config) {
+    $path = Get-DevelopmentVerifierKeyPath $Config
+    $material = Read-DevelopmentProtectedJson $path
+    if ($material.version -ne 1 -or -not $material.kid -or -not $material.privateKeyPem -or -not $material.publicJwk -or
+        $material.publicJwk.kty -cne 'RSA' -or $material.publicJwk.alg -cne 'RS256' -or $material.publicJwk.kid -cne $material.kid) {
+        throw 'The local desktop verifier key material is incomplete or invalid.'
+    }
+    $material
+}
+
+function Initialize-DevelopmentVerifierKey($Config) {
+    $privatePath = Get-DevelopmentVerifierKeyPath $Config
+    $publicPath = Get-DevelopmentVerifierPublicKeyPath $Config
+    if (Test-Path -LiteralPath $privatePath -PathType Leaf) {
+        $existing = Read-DevelopmentVerifierKey $Config
+        $jwkJson = ($existing.publicJwk | ConvertTo-Json -Depth 4) + "`n"
+        if (-not (Test-Path -LiteralPath $publicPath -PathType Leaf)) {
+            [IO.File]::WriteAllText($publicPath, $jwkJson)
+        }
+        return [pscustomobject]@{ private_path=$privatePath; public_path=$publicPath; kid=$existing.kid; public_jwk=$existing.publicJwk; created=$false }
+    }
+    $rsa = [Security.Cryptography.RSA]::Create(2048)
+    try {
+        $params = $rsa.ExportParameters($false)
+        $kid = [Guid]::NewGuid().ToString('N')
+        $jwk = [ordered]@{
+            kty = 'RSA'
+            use = 'sig'
+            alg = 'RS256'
+            kid = $kid
+            n = ConvertTo-Base64Url $params.Modulus
+            e = ConvertTo-Base64Url $params.Exponent
+        }
+        $pem = $rsa.ExportPkcs8PrivateKeyPem()
+        Write-DevelopmentProtectedJson $privatePath ([ordered]@{
+            version = 1
+            kid = $kid
+            privateKeyPem = $pem
+            publicJwk = $jwk
+        })
+        [IO.File]::WriteAllText($publicPath, ($jwk | ConvertTo-Json -Depth 4) + "`n")
+        return [pscustomobject]@{ private_path=$privatePath; public_path=$publicPath; kid=$kid; public_jwk=$jwk; created=$true }
+    } finally {
+        $rsa.Dispose()
+    }
+}
+
+function Get-DevelopmentWorkloadAssertion($Config, [string]$PolicyFile) {
+    if (-not (Test-Path -LiteralPath $PolicyFile -PathType Leaf)) {
+        throw 'Workload policy missing. Run ./laplace.ps1 enroll-development to initialize the local verifier key and policy.'
+    }
+    $policy = Get-Content -LiteralPath $PolicyFile -Raw | ConvertFrom-Json -DateKind String
+    $expectedIssuer = "urn:laplace:local:$($policy.environment)"
+    if ($policy.issuer -cne $expectedIssuer -or
+        $policy.role -cnotmatch '^laplace-[a-zA-Z0-9._-]+-verify$' -or
+        -not $policy.signingKey -or -not $policy.signingKey.kid) {
+        throw 'Workload policy does not declare a matching local RSA signing key.'
+    }
+    $nowUtc = [DateTimeOffset]::UtcNow
+    $active = @($policy.grants | Where-Object {
+        $_.enabled -eq $true -and [DateTimeOffset]::Parse($_.expiresAt) -gt $nowUtc
+    })
+    if ($active.Count -ne 1) {
+        throw 'Workload policy requires exactly one active, unexpired verification grant.'
+    }
+    $material = Read-DevelopmentVerifierKey $Config
+    if ($material.kid -cne $policy.signingKey.kid -or
+        $material.publicJwk.n -cne $policy.signingKey.n -or
+        $material.publicJwk.e -cne $policy.signingKey.e) {
+        throw 'Local verifier private key does not match the public signingKey in workloads.json.'
+    }
+    $now = $nowUtc.ToUnixTimeSeconds()
+    $headerJson = ([ordered]@{ alg='RS256'; typ='JWT'; kid=$material.kid }) | ConvertTo-Json -Compress
+    $payloadJson = ([ordered]@{
+        iss = $policy.issuer
+        aud = $policy.audience
+        sub = $active[0].subject
+        laplace_environment = $policy.environment
+        laplace_role = $policy.role
+        iat = $now
+        nbf = $now
+        exp = $now + 300
+        jti = [Guid]::NewGuid().ToString()
+    }) | ConvertTo-Json -Compress
+    $signingInput = (ConvertTo-Base64Url ([Text.Encoding]::UTF8.GetBytes($headerJson))) + '.' +
+        (ConvertTo-Base64Url ([Text.Encoding]::UTF8.GetBytes($payloadJson)))
+    $rsa = [Security.Cryptography.RSA]::Create()
+    try {
+        $rsa.ImportFromPem($material.privateKeyPem)
+        $sig = $rsa.SignData([Text.Encoding]::UTF8.GetBytes($signingInput),
+            [Security.Cryptography.HashAlgorithmName]::SHA256,
+            [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        return $signingInput + '.' + (ConvertTo-Base64Url $sig)
+    } finally {
+        $rsa.Dispose()
     }
 }
 
 function Invoke-DevelopmentVerification($Config, $PolicyFile, $SourcePath, $BaseUrl, $StateFile) {
     $child = @{
-        LAPLACE_API_KEY=$null
-        LAPLACE_API_KEY_FILE=$null
-        LAPLACE_OPERATOR_TOKEN=$null
-        BAO_TOKEN=$null
-        VAULT_TOKEN=$null
-        LAPLACE_DB=$null
-        LAPLACE_APP_DB=$null
-        LAPLACE_VERIFICATION_TOKEN=Get-DevelopmentWorkloadAssertion $Config $PolicyFile
+        LAPLACE_API_KEY = $null
+        LAPLACE_API_KEY_FILE = $null
+        LAPLACE_OPERATOR_TOKEN = $null
+        LAPLACE_DB = $null
+        LAPLACE_APP_DB = $null
+        LAPLACE_VERIFICATION_TOKEN = Get-DevelopmentWorkloadAssertion $Config $PolicyFile
     }
     foreach ($name in [Environment]::GetEnvironmentVariables().Keys) {
-        if ($name -like 'LAPLACE_AUTH_*_CLIENT_SECRET') { $child[$name]=$null }
+        if ($name -like 'LAPLACE_AUTH_*_CLIENT_SECRET') { $child[$name] = $null }
     }
-    $null=Invoke-Program py @('-3',(Join-Path $SourcePath 'scripts/verify-application-release.py'),
-        '--base',$BaseUrl,'--state-file',$StateFile,'--timeout-seconds','60') -TimeoutSeconds 90 -Environment $child
-}
-
-function Get-DevelopmentSecrets($Config) {
-    $paths = Get-DevelopmentSecretPaths $Config
-    $records = @{}
-    if (-not (Test-Path -LiteralPath (Get-DevelopmentCredentialPath $Config))) {
-        throw 'Missing desktop workload enrollment. Use laplace.ps1 enroll-development to provision this installation.'
-    }
-    $token = New-DevelopmentBaoSession $Config
-    try {
-        foreach ($key in $paths.Keys) {
-            $records[$key] = (Invoke-DevelopmentBao $Config GET ($paths[$key] -replace '^kv/', 'kv/data/') $token).data.data
-        }
-    } finally { $null = Invoke-DevelopmentBao $Config POST 'auth/token/revoke-self' $token @{} }
-    $records
+    $null = Invoke-Program py @('-3', (Join-Path $SourcePath 'scripts/verify-application-release.py'),
+        '--base', $BaseUrl, '--state-file', $StateFile, '--timeout-seconds', '60') -TimeoutSeconds 90 -Environment $child
 }
