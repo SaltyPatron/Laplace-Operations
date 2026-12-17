@@ -199,16 +199,20 @@ def grammar_inputs(prepared, compiled=None, *, suffix='.so'):
             for binary in owned:
                 if binary.parent != compiled or not binary.is_file():
                     raise ValueError('Missing or invalid compiled grammar: ' + str(binary))
+            pdf_dll = compiled / 'pdfium.dll'
+            if pdf_dll.is_file():
+                owned.append(pdf_dll)
         else:
             owned = list(compiled.glob('*' + suffix))
         if not owned:
             raise ValueError('The selected Engine produced no recipe grammars')
         selected.update((path.name, path) for path in owned)
-    if 'pdfium.so' in selected:
-        notices = selected['pdfium.so'].with_name('pdfium-LICENSES.txt')
-        if not notices.is_file() or not notices.stat().st_size:
-            raise ValueError('Missing PDFium redistribution notices')
-        selected[notices.name] = notices
+    for pdf_name in ('pdfium.so', 'pdfium.dll'):
+        if pdf_name in selected:
+            notices = selected[pdf_name].with_name('pdfium-LICENSES.txt')
+            if not notices.is_file() or not notices.stat().st_size:
+                raise ValueError('Missing PDFium redistribution notices')
+            selected[notices.name] = notices
     if not selected:
         raise ValueError('No compiled grammars at the declared input roots')
     return selected

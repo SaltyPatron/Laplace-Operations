@@ -7,16 +7,31 @@
 #   ./data.sh fetch [SET...]    every declared set (or these): mirrored, downloaded when newer, cloned at a pinned commit or the
 #                               latest, the latest release, an archive opened, a dump taken once and then kept; a held set
 #                               only said to be here or not
+#   ./data.sh ensure [SRC...]   idempotently fetch any missing non-held data sets needed by the named recipes (or all)
 #   ./data.sh status            each declared set present or missing, then each recipe's roots: resolved or not;
 #                               exit 1 when a declared set is missing
 #   ./data.sh record            set, file, bytes, SHA-256 of what $LAPLACE_DATA holds for the declared sets
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); . "$here/laplace.env"
-op=${1:-status}; shift || true; manifest=$here/data.tsv; recipes=$LAPLACE_SRC/Laplace-Engine/recipes
+op=${1:-status}; shift || true; manifest=$here/data.tsv
+recipes=${LAPLACE_RECIPES:-}
+if [ -z "$recipes" ] || [ ! -d "$recipes" ]; then
+  if [ -n "${LAPLACE_INSTALL_PREFIX:-}" ] && [ -d "$LAPLACE_INSTALL_PREFIX/share/laplace/recipes" ]; then
+    recipes=$LAPLACE_INSTALL_PREFIX/share/laplace/recipes
+  else
+    recipes=$LAPLACE_SRC/Laplace-Engine/recipes
+  fi
+fi
+PYTHON=${LAPLACE_PYTHON:-$(command -v python3 2>/dev/null || command -v python 2>/dev/null || echo python3)}
 rows(){ grep -v '^#' "$manifest" | grep .; }
 sets(){ rows | cut -f1 | sed 's/-{edition}$/-*/' | sort -u; }                   # a release set's directory carries its edition
+set_dir_glob(){ local s=$1 into
+  into=$(rows | awk -F '\t' -v s="$s" '$1 == s && $2 == "wikidata-cartridge" { print $4; exit }')
+  if [ -n "$into" ]; then printf '%s/Wikidata/%s' "$LAPLACE_DATA" "$into"
+  else printf '%s/%s' "$LAPLACE_DATA" "$s"; fi
+}
 get(){ curl -fsSL --retry 3 -R --create-dirs -o "$2" ${3:+-z "$3"} "$1"; }     # -R: the publisher's time; -z: only when newer
-urls(){ python3 -c '
+urls(){ "$PYTHON" -c '
 import json,sys
 key=sys.argv[1]
 rows=json.load(sys.stdin)
@@ -46,33 +61,33 @@ verify_input(){
 fetch_row(){ local set=$1 kind=$2 origin=$3 into=$4 dest
   case $kind in
     alpoge)
-            python3 "$here/corpora/alpoge.py" --root "$LAPLACE_DATA" || return 1
+            "$PYTHON" "$here/corpora/alpoge.py" --root "$LAPLACE_DATA" || return 1
             test -s "$LAPLACE_DATA/$set/$into/verification/SHA256SUMS.sources" || return 1
             landed "$set" "$into" "$into-original-parts" ;;
     erh)
-            python3 "$here/corpora/riemann.py" --root "$LAPLACE_DATA" || return 1
+            "$PYTHON" "$here/corpora/riemann.py" --root "$LAPLACE_DATA" || return 1
             test -s "$LAPLACE_DATA/$set/$into/verification/sources.tsv" || return 1
             landed "$set" "$into" ;;
     openmath)
-            python3 "$here/corpora/openmath.py" "$LAPLACE_DATA/$set" --fetch --dictionaries-only || return 1
+            "$PYTHON" "$here/corpora/openmath.py" "$LAPLACE_DATA/$set" --fetch --dictionaries-only || return 1
             landed "$set" "$into" projection NOTICE.txt sources.json ;;
     unicode-math)
-            python3 "$here/corpora/unicode_math.py" "$LAPLACE_DATA/$set" --fetch || return 1
+            "$PYTHON" "$here/corpora/unicode_math.py" "$LAPLACE_DATA/$set" --fetch || return 1
             landed "$set" originals projection NOTICE.txt sources.json ;;
     wikidata-cartridge)
-            python3 "$here/corpora/wikidata_cartridge.py" "$LAPLACE_DATA/Wikidata/$into" --cartridge "$origin" --fetch || return 1
+            "$PYTHON" "$here/corpora/wikidata_cartridge.py" "$LAPLACE_DATA/Wikidata/$into" --cartridge "$origin" --fetch || return 1
             landed Wikidata cartridges ;;
     metamath)
-            python3 "$here/corpora/metamath.py" "$LAPLACE_DATA/$set" --fetch || return 1
+            "$PYTHON" "$here/corpora/metamath.py" "$LAPLACE_DATA/$set" --fetch || return 1
             landed "$set" originals projection NOTICE.txt sources.json ;;
     oeis)
-            python3 "$here/corpora/oeis.py" "$LAPLACE_DATA/$set" --fetch || return 1
+            "$PYTHON" "$here/corpora/oeis.py" "$LAPLACE_DATA/$set" --fetch || return 1
             landed "$set" originals projection NOTICE.txt sources.json ;;
     mathlib4)
-            python3 "$here/corpora/mathlib4.py" "$LAPLACE_DATA/$set" --fetch || return 1
+            "$PYTHON" "$here/corpora/mathlib4.py" "$LAPLACE_DATA/$set" --fetch || return 1
             landed "$set" repo projection sources.json ;;
     the-algorithms)
-            python3 "$here/corpora/the_algorithms.py" "$LAPLACE_DATA/$set" --fetch || return 1
+            "$PYTHON" "$here/corpora/the_algorithms.py" "$LAPLACE_DATA/$set" --fetch || return 1
             landed "$set" python c projection sources.json ;;
     notation)
             mkdir -p "$LAPLACE_DATA/$set"
@@ -82,7 +97,7 @@ fetch_row(){ local set=$1 kind=$2 origin=$3 into=$4 dest
             fi
             landed "$set" "$into" ;;
     gutenberg)
-            python3 "$here/acceptance/gutenberg.py" "$LAPLACE_DATA/$set/$into" --fetch "$origin" || return 1
+            "$PYTHON" "$here/acceptance/gutenberg.py" "$LAPLACE_DATA/$set/$into" --fetch "$origin" || return 1
             landed "$set" "$into" ;;
     file)   dest=$(land "$set" "$into" "${origin##*/}"); get "$origin" "$dest" "$([ -f "$dest" ] && echo "$dest")" || return 1
             verify_input "$set" "${dest#"$LAPLACE_DATA/$set/"}" "$dest" || return 1
@@ -96,7 +111,7 @@ fetch_row(){ local set=$1 kind=$2 origin=$3 into=$4 dest
               case $name in
                 *.tar.gz|*.tgz|*.tar.bz2|*.tar.xz|*.zip)                                   # an archive: kept under .archive, opened into the set
                   f=$LAPLACE_DATA/$set/.archive/$name; get "$origin" "$f" || return 1
-                  case $f in *.tar.gz|*.tgz|*.tar.bz2|*.tar.xz) tar xf "$f" -C "$LAPLACE_DATA/$set"; members=$(tar tf "$f") ;;
+                  case $f in *.tar.gz|*.tgz|*.tar.bz2|*.tar.xz) tar --force-local -xf "$f" -C "$LAPLACE_DATA/$set"; members=$(tar --force-local -tf "$f") ;;
                              *.zip) unzip -q -o -DD "$f" -d "$LAPLACE_DATA/$set"; members=$(unzip -Z1 "$f") ;; esac
                   landed "$set" $(printf '%s\n' "$members" | sed 's|^\./||; s|/.*||' | sort -u) ;;
                 *) get "$origin" "$LAPLACE_DATA/$set/$name" || return 1; landed "$set" "$name" ;;
@@ -128,12 +143,12 @@ fetch_row(){ local set=$1 kind=$2 origin=$3 into=$4 dest
             f=$LAPLACE_DATA/$set/.archive/$name
             get "$origin" "$f" "$([ -f "$f" ] && echo "$f")"
             verify_input "$set" "$name" "$f" || return 1
-            case $f in *.tar.gz|*.tgz|*.tar.bz2|*.tar.xz) tar xf "$f" -C "$dest"; members=$(tar tf "$f") ;;
+            case $f in *.tar.gz|*.tgz|*.tar.bz2|*.tar.xz) tar --force-local -xf "$f" -C "$dest"; members=$(tar --force-local -tf "$f") ;;
                        *.zip) unzip -q -o -DD "$f" -d "$dest"; members=$(unzip -Z1 "$f") ;; *) echo "  $set: $f is not an archive data.sh opens"; return 1 ;; esac
             if [ "$into" = . ]; then landed "$set" $(printf '%s\n' "$members" | sed 's|^\./||; s|/.*||' | sort -u); else landed "$set" "$(top "$into")"; fi
             printf '  %-28s %s opened\n' "$set" "$name" ;;
     extract) dest=$LAPLACE_DATA/$set/${into%/}; mkdir -p "$dest"
-            python3 -m zipfile -e "$LAPLACE_DATA/$set/$origin" "$dest"          # the publisher's archive, opened beside itself
+            "$PYTHON" -m zipfile -e "$LAPLACE_DATA/$set/$origin" "$dest"          # the publisher's archive, opened beside itself
             landed "$set" "$(top "$into")"
             printf '  %-28s %s opened into %s\n' "$set" "${origin##*/}" "${into%/}" ;;
     held)   # declared, not fetched: what it came from is recorded; whether it is here is said, and nothing is brought
@@ -175,11 +190,117 @@ case $op in
     done < <(rows)
     echo "data: $count declarations completed, $failed failed under $LAPLACE_DATA"
     (( count > 0 && failed == 0 )) ;;
+  ensure)
+    mkdir -p "$LAPLACE_DATA"
+    [ -d "$recipes" ] || { echo "data: recipes directory not found: $recipes" >&2; exit 2; }
+    missing_raw=$("$PYTHON" - "$manifest" "$recipes" "$LAPLACE_DATA" "${LAPLACE_SOURCES:-}" "$@" <<'PY'
+import fnmatch, os, pathlib, sys
+manifest_path, recipes_dir, data_dir, default_sources = sys.argv[1:5]
+requested = [a for a in sys.argv[5:] if a and not a.startswith("-")]
+rows = [line.split("\t") for line in pathlib.Path(manifest_path).read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")]
+# Parse recipe sources, aliases, after dependencies, and $LAPLACE_DATA roots/files.
+rec_root = pathlib.Path(recipes_dir)
+sources = {}
+aliases = {}
+for src_file in sorted(rec_root.glob("*/source")):
+    name = src_file.parent.name
+    after, paths = [], []
+    for raw in src_file.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"): continue
+        parts = line.split()
+        k = parts[0]
+        if k == "name" and len(parts) > 1: name = parts[1]
+        elif k == "alias":
+            for a in parts[1:]: aliases[a] = name
+        elif k == "after": after.extend(parts[1:])
+        elif k in ("root", "file") and len(parts) > 1: paths.append(parts[1])
+    sources[name] = (after, paths)
+    aliases[name] = name
+if not requested:
+    if default_sources.strip():
+        requested = default_sources.split()
+    else:
+        order_file = rec_root / "order"
+        if order_file.is_file():
+            requested = [l.strip() for l in order_file.read_text(encoding="utf-8").splitlines() if l.strip() and not l.startswith("#")]
+        else:
+            requested = sorted(sources)
+# Expand selected sources + transitive `after` dependencies.
+selected = []
+seen = set()
+def visit(tok):
+    canon = aliases.get(tok)
+    if canon is None:
+        sys.stderr.write(f"Unknown source: {tok}\n")
+        sys.exit(2)
+    if canon in seen: return
+    seen.add(canon)
+    for dep in sources[canon][0]:
+        if dep in aliases: visit(dep)
+    selected.append(canon)
+for tok in requested:
+    visit(tok)
+# Match each source's $LAPLACE_DATA/... patterns against non-held data.tsv sets.
+needed_sets = []
+seen_sets = set()
+for src in selected:
+    for p in sources[src][1]:
+        if not p.startswith("$LAPLACE_DATA/"): continue
+        rel = p[len("$LAPLACE_DATA/"):].strip("/")
+        top = rel.split("/")[0]
+        for row in rows:
+            ds, kind, origin, into = row[:4]
+            if kind in ("held", "extract"): continue
+            matched = False
+            if kind == "wikidata-cartridge":
+                target_rel = f"Wikidata/{into}".strip("/")
+                matched = rel == target_rel or rel.startswith(target_rel + "/") or fnmatch.fnmatchcase(target_rel, rel)
+            else:
+                pat = ds.replace("{edition}", "*")
+                matched = (rel == ds or rel.startswith(ds + "/") or top == ds
+                           or fnmatch.fnmatchcase(top, pat) or fnmatch.fnmatchcase(pat, top))
+            if matched:
+                canon_set = ds.removesuffix("-{edition}")
+                if canon_set not in seen_sets:
+                    seen_sets.add(canon_set)
+                    needed_sets.append((canon_set, ds, kind, into))
+# Filter to sets missing on disk under LAPLACE_DATA.
+data_root = pathlib.Path(data_dir)
+missing = []
+for canon_set, ds, kind, into in needed_sets:
+    if kind == "wikidata-cartridge":
+        dirs = [data_root / "Wikidata" / into]
+    elif "{edition}" in ds:
+        dirs = [d for d in data_root.glob(ds.replace("{edition}", "*")) if d.is_dir()]
+    else:
+        dirs = [data_root / ds]
+    present = any(d.is_dir() and any(f.is_file() and f.name != ".landed" for f in d.rglob("*")) for d in dirs)
+    if not present:
+        missing.append(canon_set)
+for m in missing:
+    print(m)
+PY
+    )
+    missing=()
+    while IFS= read -r line; do
+      [ -n "$line" ] && missing+=("$line")
+    done <<< "$missing_raw"
+    if [ "${#missing[@]}" -eq 0 ]; then
+      echo "data: all declared fetchable sets present under $LAPLACE_DATA"
+      exit 0
+    fi
+    echo "data: fetching missing declared sets: ${missing[*]}"
+    exec bash "$0" fetch "${missing[@]}" ;;
   status)
     bad=0
     for s in $(sets); do
-      d=$(ls -d "$LAPLACE_DATA"/$s 2>/dev/null | tail -1 || true)
-      if [ -n "$d" ] && [ -n "$(ls -A "$d")" ]; then printf '  %-28s %s files\n' "${d##*/}" "$(find "$d" -type f | wc -l)"
+      glob=$(set_dir_glob "$s")
+      d=$(ls -d $glob 2>/dev/null | tail -1 || true)
+      if [ -n "$d" ] && [ -n "$(ls -A "$d")" ]; then
+        label=$s; [[ "$s" == *"*"* ]] && label=${d##*/}
+        printf '  %-28s %s files\n' "$label" "$(find "$d" -type f | wc -l)"
         # what the set's directory holds beside what the declarations land there: an older sibling a root pattern may
         # resolve to instead of the declared one; said, never removed (the operator decides what leaves a data directory)
         if [ -f "$d/.landed" ] && ! grep -qx '\*' "$d/.landed"; then
@@ -197,7 +318,9 @@ case $op in
     fi; [ "$bad" = 0 ] ;;
   record)
     printf 'set\tfile\tbytes\tsha256\n'
-    for s in $(sets); do for d in "$LAPLACE_DATA"/$s; do [ -d "$d" ] || continue
-      find "$d" -type f -printf '%s\t%p\n' | sort -k2 | while IFS=$'\t' read -r bytes f; do printf '%s\t%s\t%s\t%s\n' "${d##*/}" "${f#"$d"/}" "$bytes" "$(sha256sum "$f" | cut -c1-64)"; done; done; done ;;
-  *) echo "data.sh fetch [SET...]|status|record"; exit 2 ;;
+    for s in $(sets); do
+      glob=$(set_dir_glob "$s")
+      for d in $glob; do [ -d "$d" ] || continue
+        find "$d" -type f -printf '%s\t%p\n' | sort -k2 | while IFS=$'\t' read -r bytes f; do printf '%s\t%s\t%s\t%s\n' "$s" "${f#"$d"/}" "$bytes" "$(sha256sum "$f" | cut -c1-64)"; done; done; done ;;
+  *) echo "data.sh fetch [SET...]|ensure [SOURCE...]|status|record"; exit 2 ;;
 esac

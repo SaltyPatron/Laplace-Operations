@@ -3,8 +3,10 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
+
+USER_AGENT = "LaplaceCorpusBuilder/1.0 (+https://laplace.ai)"
 
 BASE = "http://www.openmath.org/cd"
 NS = "{http://www.openmath.org/OpenMathCD}"
@@ -99,7 +101,7 @@ def stage(root, fetch=False, *, dictionaries_only=False):
         file = originals / filename
         url = f"https://openmath.org/cd/{file.name}"
         if fetch and not file.exists():
-            with urlopen(url, timeout=30) as response:
+            with urlopen(Request(url, headers={"User-Agent": USER_AGENT}), timeout=30) as response:
                 if not response.geturl().startswith("https://openmath.org/"):
                     raise ValueError("Unexpected dictionary origin")
                 data = response.read(1024 * 1024 + 1)

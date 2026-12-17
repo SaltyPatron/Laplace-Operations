@@ -12,6 +12,7 @@ REPO = "openai/math/0a7d702ba75db81ba09de7600adeefcd637588c1"
 CHECKS = "mrubinst/openai-erh-lean-check/d6688059aef3c856f3b6b372d318e895600049f2"
 PAPER = "preprints/The-extended-Riemann-hypothesis-for-Dedekind-zeta-functions-December-11-2026/"
 BASE = "https://raw.githubusercontent.com/"
+USER_AGENT = "LaplaceCorpusBuilder/1.0 (+https://laplace.ai)"
 
 
 def checked(path, url, digest, offline, limit=2097152):
@@ -31,7 +32,8 @@ def checked(path, url, digest, offline, limit=2097152):
     path.parent.mkdir(exist_ok=True, parents=True)
     for attempt in range(5):
         try:
-            with urllib.request.urlopen(url, timeout=35) as response:
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=35) as response:
                 data = response.read(limit+1)
             if len(data) > limit or not valid(data):
                 raise ValueError(f"Unexpected source bytes: {url}")

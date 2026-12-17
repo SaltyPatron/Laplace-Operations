@@ -20,6 +20,7 @@ import corpus_languages
 import ud_audit
 import unicode_evidence
 sys.path.insert(0, str(corpus.OPS / "cloud"))
+import publish
 import publisher
 import gutenberg
 
@@ -282,6 +283,94 @@ class CloudCorpus(unittest.TestCase):
             with self.assertRaises(ValueError):
                 corpus.unpack(bad, self.out, "Example")
         self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_math_and_riemann_cloud_declarations_and_package(self):
+        recipes = corpus.OPS.parent / "Laplace-Engine/recipes"
+        if not recipes.is_dir():
+            self.skipTest("Laplace-Engine recipes checkout not beside Laplace-Operations")
+        names = [
+            "openmath", "unicode-math", "latex-math", "wikidata-catalog", "wikidata-math",
+            "metamath", "oeis", "mathlib4", "the-algorithms", "alpoge-rh-2026", "openai-erh-2026",
+        ]
+        sets, rows = publisher.declarations(corpus.OPS, recipes, names)
+        self.assertEqual(sets["alpoge-rh-2026"], "Alpoge")
+        self.assertEqual(sets["openai-erh-2026"], "OpenAI-Math")
+        self.assertEqual(sets["latex-math"], "LaTeX-Math")
+        self.assertEqual(sets["wikidata-catalog"], "Wikidata-Catalog")
+        self.assertEqual(sets["wikidata-math"], "Wikidata-Math")
+
+        packed_names = publish.package_files(rows)
+        for required in (
+            "corpora/alpoge.py", "corpora/unpack_alpoge.py", "corpora/alpoge.sha256",
+            "corpora/riemann.py", "corpora/openmath.py", "corpora/openmath.sha256",
+            "corpora/unicode_math.py", "corpora/wikidata_cartridge.py",
+            "corpora/wikidata_cartridges.json", "corpora/metamath.py",
+            "corpora/oeis.py", "corpora/mathlib4.py", "corpora/the_algorithms.py",
+            "corpora/notation.tsv",
+        ):
+            self.assertIn(required, packed_names)
+            self.assertTrue((corpus.OPS / required).is_file(), f"Missing {required}")
+
+        files = {name: (corpus.OPS / name).read_text(encoding="utf-8") for name in packed_names}
+        files["data.tsv"] = "".join("\t".join(row) + "\n" for row in rows)
+        files["selection.json"] = json.dumps([sets, rows])
+        cfg = publish.build_config("test-proj", "test-bucket", files, rows)
+        self.assertEqual(cfg["timeout"], "3600s")
+        self.assertEqual(cfg["options"]["machineType"], "E2_STANDARD_4")
+
+        candidates = [
+            "OpenMath", "Unicode-Math", "LaTeX-Math",
+            "Wikidata/cartridges/catalog", "Wikidata/cartridges/mathematics",
+            "Metamath", "OEIS", "Mathlib4", "TheAlgorithms", "Alpoge", "OpenAI-Math",
+        ]
+        resolved = corpus.resolve_sources(names, recipes, corpus.OPS / "data.tsv", candidates)
+        self.assertEqual(resolved["alpoge-rh-2026"], "Alpoge")
+        self.assertEqual(resolved["openai-erh-2026"], "OpenAI-Math")
+        self.assertEqual(resolved["wikidata-catalog"], "Wikidata/cartridges/catalog")
+        self.assertEqual(resolved["wikidata-math"], "Wikidata/cartridges/mathematics")
+
+    def test_packed_archive_release_roundtrip_and_validation(self):
+        alpoge_dir = self.root / "Alpoge" / "rh-2026-11-20"
+        alpoge_dir.mkdir(parents=True)
+        f1 = alpoge_dir / "a.lean"
+        f2 = alpoge_dir / "remark.pdf"
+        f1.write_bytes(b"theorem rh : True := trivial\n")
+        f2.write_bytes(b"%PDF-1.7\n")
+        inv = publisher.inventory(self.root, ["Alpoge"])
+        archive = self.root / "Alpoge.tar.gz"
+        size, sha, count = publisher.pack_directory(self.root, "Alpoge", inv, archive)
+        self.assertEqual(count, 2)
+        self.assertEqual(size, archive.stat().st_size)
+
+        metadata = dict(
+            schema="laplace.corpus/v1",
+            bucket="private-bucket",
+            release="b" * 36,
+            sources={"alpoge-rh-2026": "Alpoge"},
+            files=inv,
+            generations={},
+            archives={
+                "Alpoge": dict(
+                    object="archives/Alpoge.tar.gz",
+                    bytes=size,
+                    sha256=sha,
+                    generation="987",
+                    files=count,
+                )
+            },
+        )
+        corpus.validate_release(metadata)
+        unpacked_count, _ = corpus.unpack(archive, self.out, "Alpoge")
+        self.assertEqual(unpacked_count, 2)
+        self.assertEqual(publisher.inventory(self.out, ["Alpoge"]), inv)
+
+        # Reject invalid archive metadata or duplicate direct generation
+        bad_dup = {**metadata, "generations": {"Alpoge/rh-2026-11-20/a.lean": "123"}}
+        with self.assertRaises(ValueError):
+            corpus.validate_release(bad_dup)
+        bad_obj = {**metadata, "archives": {"Alpoge": {**metadata["archives"]["Alpoge"], "object": "../escape.tar.gz"}}}
+        with self.assertRaises(ValueError):
+            corpus.validate_release(bad_obj)
 
 
 if __name__ == "__main__":

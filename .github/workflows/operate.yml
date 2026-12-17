@@ -13,12 +13,13 @@ on:
           - status
           - verify-deployed
           - deploy-runtime
+          - fetch-data
           - ingest-sources
           - reseed-all
           - drop-and-recreate-db
           - workspace-code
       sources:
-        description: "For ingest-sources: space-separated source names (blank = all sources)"
+        description: "For ingest-sources or fetch-data: space-separated source or dataset names (blank = all declared sources)"
         type: string
         required: false
         default: ""
@@ -106,6 +107,38 @@ jobs:
       drop: false
       reseed: false
       rebuild_runtime: ${{ inputs.rebuild_runtime }}
+
+  fetch-data:
+    needs: guard
+    if: inputs.action == 'fetch-data'
+    runs-on: [self-hosted, laplace, Laplace-Operations, staging]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { persist-credentials: false, path: Laplace-Operations, clean: false }
+      - name: Fetch or ensure declared corpus datasets
+        env:
+          SOURCES: ${{ inputs.sources }}
+        run: |
+          set -euo pipefail
+          read -r -a selected <<< "$SOURCES"
+          if [ "${#selected[@]}" -eq 0 ]; then
+            ./Laplace-Operations/data.sh ensure
+          else
+            is_dataset=1
+            for tok in "${selected[@]}"; do
+              if ! grep -v '^#' Laplace-Operations/data.tsv | grep . | cut -f1 | sed 's/-{edition}$//' | grep -Fx -- "${tok%-\{edition\}}" >/dev/null; then
+                is_dataset=0
+                break
+              fi
+            done
+            if [ "$is_dataset" = 1 ]; then
+              ./Laplace-Operations/data.sh fetch "${selected[@]}"
+            else
+              ./Laplace-Operations/data.sh ensure "${selected[@]}"
+            fi
+          fi
+          ./Laplace-Operations/data.sh status || true
 
   ingest-sources:
     needs: guard

@@ -91,7 +91,7 @@ LAPLACE_DATA=$LAPLACE_DATA
 LAPLACE_MODELS=$LAPLACE_MODELS
 LAPLACE_PG_DIR=$LAPLACE_PG_DIR
 LAPLACE_TIER0=$LAPLACE_WORK/tier0/tier0.bin
-LAPLACE_GRAMMARS=$LAPLACE_BUILD/grammars
+LAPLACE_GRAMMARS=$agent_build/grammars
 EOF
   chown "$user:$group" "$r/.env"; say "environment" "$r/.env"
   # the runner's release

@@ -1,4 +1,4 @@
-#Requires -Version 7
+﻿#Requires -Version 7
 <#
 .SYNOPSIS
 Operate the installed Laplace application through its delivery workflows.
@@ -40,6 +40,7 @@ param(
     [ValidateNotNullOrEmpty()][string]$Bucket,
     [ValidateRange(1,360)][int]$Minutes,
     [ValidatePattern('^[a-f0-9]{32}$')][string]$Lease,
+    [string[]]$Source,
     [ValidateSet('status','verify')][string]$ClientOperation = 'status',
     [ValidateSet('status','clean')][string]$StorageOperation = 'status',
     [Alias('h')][switch]$Help,
@@ -60,7 +61,7 @@ if ($Help -or $Operation -in @('help','-h','--help','/?') -or ($RemainingArgs | 
         }
         if ($Operation -eq 'clients' -and $token -in @('status','verify')) { $ClientOperation=$token; continue }
         if ($Operation -eq 'storage' -and $token -in @('status','clean')) { $StorageOperation=$token; continue }
-        if ($Operation -eq 'data' -and $token -in @('status','fetch','record')) { $DataOperation = $token; continue }
+        if ($Operation -eq 'data' -and $token -in @('status','fetch','ensure','record')) { $DataOperation = $token; continue }
         if ($takesNames -and $token -notmatch '^-' -and $token -notin @('desktop','staging','production','cloud','yes','wait')) { $Names += $token; continue }
         switch ($token.ToLowerInvariant()) {
             { $_ -in @('--yes','-y','yes') } { $Yes = $true }
@@ -98,7 +99,7 @@ EVERYDAY COMMANDS
   laplace-ops inventory [-Json]       Inspect checkout references, workflows and acceptance coverage offline
   laplace-ops inventory -Published    Compare worktrees and branches with GitHub via gh (also accepts -Json)
   laplace-ops cloud status | inspect | provision-disk
-  laplace-ops cloud pin -Bucket <regional-bucket-name> -Snapshot <new.json>
+  laplace-ops cloud pin -Bucket <regional-bucket-name> -Snapshot <new.json> [-Source <recipe,...>]
   laplace-ops cloud plan | inspect | ingest [-Snapshot <pinned.json> | -Published]
   laplace-ops cloud acquire [-Minutes 30] | release -Lease <id>
   laplace-ops unify                   Verify CLI, IIS, UCI, PostgreSQL, and live HTTPS all target 'laplace'
@@ -120,7 +121,7 @@ REMOTE STAGING / PRODUCTION (GitHub Actions: Laplace-Operations operate.yml / la
   laplace-ops ingest staging [SOURCE...] [-Wait]   Dispatch ingest.yml on hart-server
   laplace-ops seed staging -Yes [-Wait]            Dispatch laplace.yml (drop + deploy + full reseed) on hart-server
   laplace-ops db <staging|cloud> <substrate|application> <status|migrate|repair|recreate|reindex> [-Wait]
-  laplace-ops data [staging] [status|fetch|record] [SET...]   Audit/fetch/record corpus data sets
+  laplace-ops data [staging] [status|fetch|ensure|record] [SET_OR_SRC...]  Audit/fetch/ensure/record corpus data sets
 
 ADVANCED / LOCAL DEVELOPMENT (http://localhost:5187 & https://dev.hartonomous.com)
   laplace-ops prepare | build | test [-List | -Check <id,...>]
@@ -136,7 +137,7 @@ ADVANCED / LOCAL DEVELOPMENT (http://localhost:5187 & https://dev.hartonomous.co
 if ($Published -and $Operation -notin 'inventory','cloud') { throw '-Published applies to inventory or cloud' }
 if ($Operation -in 'inventory','cloud') {
     $allowed=@('Operation','RemainingArgs')
-    if ($Operation -eq 'cloud') { $allowed+=@('CloudAction','Minutes','Lease','Snapshot','Bucket','Published') } else { $allowed+=@('Json','Published') }
+    if ($Operation -eq 'cloud') { $allowed+=@('CloudAction','Minutes','Lease','Snapshot','Bucket','Published','Source') } else { $allowed+=@('Json','Published') }
     foreach ($option in $PSBoundParameters.Keys) {
         if ($option -notin $allowed) { throw "$option is not valid for $Operation" }
     }
@@ -150,11 +151,11 @@ if ($Operation -in 'inventory','cloud') {
     }
     if (!$CloudAction -or $RemainingArgs.Count -gt 1) { throw 'Select one cloud action' }
     $options=@{Action=$CloudAction}
-    foreach ($option in 'Minutes','Lease','Snapshot','Bucket','Published') { if ($PSBoundParameters.ContainsKey($option)) { $options[$option]=$PSBoundParameters[$option] } }
+    foreach ($option in 'Minutes','Lease','Snapshot','Bucket','Published','Source') { if ($PSBoundParameters.ContainsKey($option)) { $options[$option]=$PSBoundParameters[$option] } }
     & "$PSScriptRoot/cloud/operator.ps1" @options
     exit $LASTEXITCODE
 }
-if ($CloudAction -or $Minutes -or $Lease -or $Bucket -or $Snapshot) { throw 'CloudAction, Minutes, Lease, Bucket and Snapshot apply to cloud only' }
+if ($CloudAction -or $Minutes -or $Lease -or $Bucket -or $Snapshot -or $Source) { throw 'CloudAction, Minutes, Lease, Bucket, Snapshot and Source apply to cloud only' }
 $desktopOperations = @('prepare','build','test','run','start','stop','logs','configure-development','enroll-development','db','restart-iis','repair-postgres','clients','unify','storage','ingest','seed','sources','data')
 if (-not $PSBoundParameters.ContainsKey('Target')) {
     $Target = if ($Operation -in $desktopOperations) { 'desktop' } else { 'staging' }
@@ -462,9 +463,39 @@ if ($Operation -in @('ingest','seed','sources','data')) {
                         exit 0 }
             'data'    { $bash = Join-Path $env:ProgramFiles 'Git\bin\bash.exe'
                         if (-not (Test-Path $bash)) { throw "data.sh needs bash: no Git Bash at $bash" }
-                        & $bash -c 'python3 -c 1' 2>$null
-                        if ($LASTEXITCODE -ne 0) { throw 'data.sh reads laplace.env, which needs python3 in bash; none runs here. Run it where the data is kept: laplace-ops data staging' }
-                        & $bash "$PSScriptRoot/data.sh" $DataOperation @Names; exit $LASTEXITCODE }
+                        $pyExe = $env:LAPLACE_PYTHON
+                        if (-not $pyExe -or -not (Test-Path -LiteralPath $pyExe)) {
+                            if (Get-Command uv.exe -ErrorAction SilentlyContinue) {
+                                $out = @(& uv.exe python find --offline 2>$null)
+                                $cand = if ($LASTEXITCODE -eq 0 -and $out.Count -gt 0) { "$($out[0])".Trim() } else { '' }
+                                if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { $pyExe = $cand }
+                            }
+                        }
+                        if (-not $pyExe -or -not (Test-Path -LiteralPath $pyExe)) {
+                            if (Get-Command py.exe -ErrorAction SilentlyContinue) {
+                                $out = @(& py.exe -3 -c "import sys; print(sys.executable)" 2>$null)
+                                $cand = if ($LASTEXITCODE -eq 0 -and $out.Count -gt 0) { "$($out[0])".Trim() } else { '' }
+                                if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { $pyExe = $cand }
+                            }
+                        }
+                        if (-not $pyExe -or -not (Test-Path -LiteralPath $pyExe)) {
+                            throw 'data.sh needs a usable Python 3 runtime (install Python 3 or set LAPLACE_PYTHON).'
+                        }
+                        $prevPy = $env:LAPLACE_PYTHON; $prevPath = $env:PATH
+                        $prevData = $env:LAPLACE_DATA; $prevSrc = $env:LAPLACE_SRC; $prevRec = $env:LAPLACE_RECIPES
+                        try {
+                            $env:LAPLACE_PYTHON = $pyExe.Replace('\', '/')
+                            $pyDir = Split-Path -Parent $pyExe
+                            $env:PATH = "$pyDir;$env:PATH"
+                            if ($env:LAPLACE_DATA) { $env:LAPLACE_DATA = $env:LAPLACE_DATA.Replace('\', '/') }
+                            if ($env:LAPLACE_SRC) { $env:LAPLACE_SRC = $env:LAPLACE_SRC.Replace('\', '/') }
+                            if ($env:LAPLACE_RECIPES) { $env:LAPLACE_RECIPES = $env:LAPLACE_RECIPES.Replace('\', '/') }
+                            & $bash ($PSScriptRoot.Replace('\', '/') + '/data.sh') $DataOperation @Names
+                            exit $LASTEXITCODE
+                        } finally {
+                            $env:LAPLACE_PYTHON = $prevPy; $env:PATH = $prevPath
+                            $env:LAPLACE_DATA = $prevData; $env:LAPLACE_SRC = $prevSrc; $env:LAPLACE_RECIPES = $prevRec
+                        } }
         }
     }
     if ($Operation -eq 'sources') { throw 'sources reads this machine; on hart-server run laplace sources there.' }

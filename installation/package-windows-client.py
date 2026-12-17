@@ -76,7 +76,7 @@ def highway_environment(config, manifest):
     return environment
 
 
-def prepare_highway(config):
+def prepare_highway(config, force=False):
     """Write the prepared Highway from this Engine and the Native frozen manifests.
 
     The prepared Highway ($LAPLACE_HIGHWAY) is generated, never hand-placed: when the
@@ -89,7 +89,21 @@ def prepare_highway(config):
     executable = runtime_binaries(config)['bin/laplace.exe']
     prepared = Path(config['prepared'])
     target = prepared / 'tier0.highway'
-    environment = highway_environment(config, Path(config['native']) / 'manifest')
+    manifest_dir = Path(config['native']) / 'manifest'
+    stamp_path = prepared / '.tier0.highway.inputs.json'
+    input_hasher = hashlib.sha256()
+    for p in (executable, prepared / 'tier0.bin', *sorted(f for f in manifest_dir.rglob('*') if f.is_file())):
+        input_hasher.update(p.name.encode() + b'\0' + digest(p).encode() + b'\n')
+    input_key = input_hasher.hexdigest()
+    if not force and target.is_file() and stamp_path.is_file():
+        try:
+            rec = json.loads(stamp_path.read_text(encoding='utf-8'))
+            if rec.get('inputs') == input_key and rec.get('sha256') == digest(target):
+                return {'highway': str(target), 'fingerprint': rec.get('fingerprint', ''), 'replaced': False, 'reused': True}
+        except (OSError, ValueError, KeyError):
+            pass
+    print('Packaging: preparing tier0.highway...', flush=True)
+    environment = highway_environment(config, manifest_dir)
     fresh = prepared / f'.tier0.highway.{os.getpid()}.tmp'
     try:
         result = subprocess.run([str(executable), 'highway', '-o', str(fresh)], env=environment,
@@ -106,20 +120,23 @@ def prepare_highway(config):
 
         current = fingerprint(target) if target.is_file() else None
         generated = fingerprint(fresh)
-        if current == generated:
+        replaced = current != generated
+        if replaced:
+            os.replace(fresh, target)
+            listing = prepared / 'manifest.json'
+            if listing.is_file():
+                entries = json.loads(listing.read_text())
+                entries['tier0.highway'] = {'sha256': digest(target), 'bytes': target.stat().st_size}
+                listing.write_text(json.dumps(entries, indent=2) + '\n')
+        stamp_path.write_text(json.dumps({'inputs': input_key, 'sha256': digest(target), 'fingerprint': generated}) + '\n', encoding='utf-8')
+        if not replaced:
             return {'highway': str(target), 'fingerprint': generated, 'replaced': False}
-        os.replace(fresh, target)
-        listing = prepared / 'manifest.json'
-        if listing.is_file():
-            entries = json.loads(listing.read_text())
-            entries['tier0.highway'] = {'sha256': digest(target), 'bytes': target.stat().st_size}
-            listing.write_text(json.dumps(entries, indent=2) + '\n')
         return {'highway': str(target), 'fingerprint': generated, 'replaced': True, 'previous': current}
     finally:
         fresh.unlink(missing_ok=True)
 
 
-def prepare_chess(config):
+def prepare_chess(config, force=False):
     """Write the chess perf-cache beside the prepared tier 0 from this Engine and the openings source.
 
     The same step Linux packaging runs (Laplace-MCP deployment.py prepare_chess): `laplace chess` composes the
@@ -133,6 +150,24 @@ def prepare_chess(config):
     data = os.environ.get('LAPLACE_DATA')
     if not data:
         raise ValueError('LAPLACE_DATA is not declared: the chess perf-cache is written from the openings source under it')
+    openings_dir = Path(data) / 'Games/Chess/openings'
+    stamp_path = prepared / '.tier0.chess.inputs.json'
+    input_hasher = hashlib.sha256()
+    chess_inputs = [executable, prepared / 'tier0.bin', prepared / 'tier0.highway']
+    if openings_dir.is_dir():
+        chess_inputs.extend(sorted(f for f in openings_dir.rglob('*') if f.is_file()))
+    for p in chess_inputs:
+        if p.is_file():
+            input_hasher.update(p.name.encode() + b'\0' + digest(p).encode() + b'\n')
+    input_key = input_hasher.hexdigest()
+    if not force and target.is_file() and stamp_path.is_file():
+        try:
+            rec = json.loads(stamp_path.read_text(encoding='utf-8'))
+            if rec.get('inputs') == input_key and rec.get('sha256') == digest(target):
+                return {'chess': str(target), 'replaced': False, 'reused': True}
+        except (OSError, ValueError, KeyError):
+            pass
+    print('Packaging: preparing tier0.chess...', flush=True)
     environment = highway_environment(config, Path(config['native']) / 'manifest')
     environment.update(LAPLACE_RECIPES=str(Path(config['engine']) / 'recipes'), LAPLACE_GRAMMARS=str(config['grammars']),
                        LAPLACE_DATA=data)
@@ -144,15 +179,16 @@ def prepare_chess(config):
             if result.returncode:
                 raise ValueError('laplace ' + ' '.join(arguments[:1] + arguments[3:]) + ' failed: '
                                  + (result.stderr or result.stdout))
-        if target.is_file() and digest(target) == digest(fresh):
-            return {'chess': str(target), 'replaced': False}
-        os.replace(fresh, target)
-        listing = prepared / 'manifest.json'
-        if listing.is_file():
-            entries = json.loads(listing.read_text())
-            entries['tier0.chess'] = {'sha256': digest(target), 'bytes': target.stat().st_size}
-            listing.write_text(json.dumps(entries, indent=2) + '\n')
-        return {'chess': str(target), 'replaced': True}
+        replaced = not (target.is_file() and digest(target) == digest(fresh))
+        if replaced:
+            os.replace(fresh, target)
+            listing = prepared / 'manifest.json'
+            if listing.is_file():
+                entries = json.loads(listing.read_text())
+                entries['tier0.chess'] = {'sha256': digest(target), 'bytes': target.stat().st_size}
+                listing.write_text(json.dumps(entries, indent=2) + '\n')
+        stamp_path.write_text(json.dumps({'inputs': input_key, 'sha256': digest(target)}) + '\n', encoding='utf-8')
+        return {'chess': str(target), 'replaced': replaced}
     finally:
         fresh.unlink(missing_ok=True)
 
@@ -383,15 +419,19 @@ def main():
         staged = None
         definitions = Path(config['engine']) / 'recipes/formats/grammars'
         if definitions.is_dir():
+            print('Packaging: verifying Engine grammars and PDFium...', flush=True)
             builder = Path(__file__).resolve().parent / 'build-grammars.ps1'
-            grammar_build = Path(config['mcp_build'] if has_mcp else config['build']) / 'grammars'
-            staged = grammar_build / 'runtime'
+            # Share the declared build root's generated parser cache with setup.ps1 and build.ps1
+            # so large SQL parsers are not regenerated separately per packaging target.
+            shared_build = os.environ.get('LAPLACE_BUILD')
+            grammar_build = Path(shared_build) / 'deps/grammars' if shared_build else Path(config['mcp_build'] if has_mcp else config['build']) / 'grammars'
+            staged = Path(config['mcp_build'] if has_mcp else config['build']) / 'grammars/runtime'
             build_run(['pwsh', '-NoProfile', '-File', str(builder), '-Source', str(definitions),
                        '-Output', str(staged), '-BuildDirectory', str(grammar_build),
                        *(['-Force'] if args.force else [])])
         grammars = sorted(artifacts.grammar_inputs(grammar_source, staged, suffix='.dll').values())
-        print(json.dumps({'prepared_highway': prepare_highway(config)}), flush=True)
-        print(json.dumps({'prepared_chess': prepare_chess(config)}), flush=True)
+        print(json.dumps({'prepared_highway': prepare_highway(config, force=args.force)}), flush=True)
+        print(json.dumps({'prepared_chess': prepare_chess(config, force=args.force)}), flush=True)
         reusable = reusable_release(config, revisions, grammars) if not args.force else None
         if reusable is not None:
             ensure_release_access(config, reusable, operator_sid)
@@ -423,7 +463,9 @@ def main():
             target = candidate / name
             target.parent.mkdir(exist_ok=True, parents=True)
             if target.exists():
-                raise ValueError('Duplicate PDFium library in prepared grammars')
+                if digest(target) != digest(source):
+                    raise ValueError('Conflicting PDFium library in prepared grammars')
+                continue
             stage_file(source, target)
         directories = [Path(path) for path in config['runtime_directories']]
         # oneMKL selects CPU kernels dynamically; these do not appear in PE imports.
@@ -442,7 +484,7 @@ def main():
             components.append('Laplace-MCP')
         package = {'schema': 'laplace.modular-package/v1', 'platform': 'windows-x86_64',
                    'components': components, 'revisions': revisions, 'files': files, 'frozen_manifest_verified': True, 'recipe_sources': 'runtime-v1',
-                   'grammars': [path.stem.removeprefix('libtree-sitter-') for path in grammars]}
+                   'grammars': [path.stem.removeprefix('libtree-sitter-') for path in grammars if path.name.startswith('libtree-sitter-')]}
         identity = hashlib.sha256(json.dumps(package, sort_keys=True).encode()).hexdigest()
         release = releases / identity
         (candidate / 'package.json').write_text(json.dumps(package, indent=2) + '\n')

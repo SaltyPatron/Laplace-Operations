@@ -7,6 +7,7 @@ param(
     [ValidatePattern('^[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]$')][string]$Bucket,
     [ValidateRange(1,360)][int]$Minutes = 30,
     [ValidatePattern('^[a-f0-9]{32}$')][string]$Lease,
+    [string[]]$Source,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*$')][string]$ControlHost='hart-server',
     [ValidatePattern('^/[A-Za-z0-9/._-]+$')][string]$Gcloud='/home/ahart/google-cloud-sdk/bin/gcloud'
 )
@@ -24,6 +25,7 @@ if ($Action -ne 'acquire' -and $PSBoundParameters.ContainsKey('Minutes')) { thro
 if ($Action -notin 'acquire','release' -and $Lease) { throw 'Lease selects an acquisition or release' }
 if ($Action -eq 'pin' -and (!$Snapshot -or !$Bucket)) { throw 'Pin needs a bucket name and a new local snapshot file' }
 if ($Action -ne 'pin' -and $Bucket) { throw 'Bucket applies to pin. Plan and ingest use the bucket pinned in Snapshot.' }
+if ($Action -ne 'pin' -and $Source) { throw 'Source applies to pin.' }
 if ($Snapshot -and $Action -notin 'pin','plan','inspect','ingest') { throw 'Snapshot applies to pin, plan, inspect or ingest' }
 if ($Published -and ($Snapshot -or $Action -notin 'plan','inspect','ingest')) {
     throw 'Use -Published only with plan, inspect or ingest and omit -Snapshot'
@@ -49,6 +51,11 @@ if ($Snapshot -or $Published) {
             !$bucketInfo.uniform_bucket_level_access) { throw 'Expected a private regional Standard bucket in the VM region' }
         $program="$PSScriptRoot/publish.py"
         $arguments=@('--snapshot',[IO.Path]::GetFullPath($Snapshot),'--bucket',$Bucket,'--control',$ControlHost,'--gcloud',$Gcloud)
+        foreach ($src in $Source) {
+            foreach ($part in ($src -split ',' | Where-Object { $_.Trim() })) {
+                $arguments += @('--source', $part.Trim())
+            }
+        }
     }
     if ($IsWindows) { & py -3 -B -X utf8 $program @arguments } else { & python3 -B $program @arguments }
     exit $LASTEXITCODE

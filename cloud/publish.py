@@ -14,30 +14,61 @@ from publisher import OPS, declarations
 
 IMAGE = "mirror.gcr.io/library/python@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7"
 FILES = ["acceptance/gutenberg.py", "data.sh", "archive-checks.tsv", "laplace.env", "machine-env.py", "acceptance/publisher_fetch.py", "cloud/publisher.py"]
+CORPORA_FILES = {
+    "alpoge": ["corpora/alpoge.py", "corpora/unpack_alpoge.py", "corpora/alpoge.sha256", "corpora/riemann.py"],
+    "erh": ["corpora/riemann.py"],
+    "openmath": ["corpora/openmath.py", "corpora/openmath.sha256"],
+    "unicode-math": ["corpora/unicode_math.py"],
+    "wikidata-cartridge": ["corpora/wikidata_cartridge.py", "corpora/wikidata_cartridges.json"],
+    "metamath": ["corpora/metamath.py"],
+    "oeis": ["corpora/oeis.py"],
+    "mathlib4": ["corpora/mathlib4.py"],
+    "the-algorithms": ["corpora/the_algorithms.py"],
+    "notation": ["corpora/notation.tsv"],
+    "gutenberg": ["gutenberg.tsv"],
+}
+HEAVY_KINDS = {"alpoge", "mathlib4", "the-algorithms", "gutenberg", "metamath", "oeis", "wikidata-cartridge"}
 BOOT = """
-import os,json,gzip,base64,subprocess,sys
+import os,json,gzip,base64,shutil,subprocess,sys
 from pathlib import Path
 for name,content in json.loads(gzip.decompress(base64.b64decode(os.environ["PACKAGE"]))).items():
     p=Path(name)
     p.parent.mkdir(exist_ok=True,parents=True)
     p.write_text(content)
-if Path("gutenberg.tsv").exists():
-    import shutil
-    if not shutil.which("rsync"):
-        subprocess.run(["apt-get","update","-qq"], check=True)
-        subprocess.run(["apt-get","install","-y","--no-install-recommends","rsync"], check=True)
+_, rows = json.loads(Path("selection.json").read_text())
+kinds = {row[1] for row in rows}
+apt_pkgs = []
+if "gutenberg" in kinds and not shutil.which("rsync"):
+    apt_pkgs.append("rsync")
+if (kinds & {"git", "mathlib4", "the-algorithms"}) and not shutil.which("git"):
+    apt_pkgs.append("git")
+if apt_pkgs:
+    subprocess.run(["apt-get","update","-qq"], check=True)
+    subprocess.run(["apt-get","install","-y","--no-install-recommends",*apt_pkgs], check=True)
 subprocess.run([sys.executable,"-B","cloud/publisher.py"], check=True)
 """
 
 
-def build_config(project, bucket, files):
+def package_files(rows):
+    extra = []
+    for row in rows:
+        for rel in CORPORA_FILES.get(row[1], ()):
+            if rel not in extra:
+                extra.append(rel)
+    return [*FILES, *extra]
+
+
+def build_config(project, bucket, files, rows=None):
     payload = base64.b64encode(gzip.compress(json.dumps(files).encode(), mtime=0)).decode()
     if len(payload) > 65000:
-        raise ValueError("Acquisition package exceeds builder environment limit")
+        raise ValueError(f"Acquisition package exceeds builder environment limit ({len(payload)} > 65000)")
+    heavy = bool(rows and any(row[1] in HEAVY_KINDS for row in rows))
+    machine = "E2_STANDARD_4" if heavy else "E2_STANDARD_2"
+    timeout = "3600s" if heavy else "600s"
     return dict(serviceAccount=f"projects/{project}/serviceAccounts/laplace-corpus-publisher@{project}.iam.gserviceaccount.com",
                 steps=[dict(id="acquire", name=IMAGE, entrypoint="python3", args=["-c", BOOT],
                             env=["PACKAGE=" + payload, "RELEASE=$BUILD_ID", "BUCKET=" + bucket])],
-                options=dict(logging="CLOUD_LOGGING_ONLY", machineType="E2_STANDARD_2"), timeout="600s")
+                options=dict(logging="CLOUD_LOGGING_ONLY", machineType=machine), timeout=timeout)
 
 
 def submit(args):
@@ -45,11 +76,11 @@ def submit(args):
     project, region = cfg["LAPLACE_GCP_PROJECT"], cfg["LAPLACE_CLOUD_ZONE"].rsplit("-", 1)[0]
     flags = ["--project=" + project, "--region=" + region]
     if not args.release:
-        files = {name: (OPS / name).read_text() for name in [*FILES, "data.tsv", "selection.json"]}
-        if (OPS / "gutenberg.tsv").exists():
-            files["gutenberg.tsv"] = (OPS / "gutenberg.tsv").read_text()
+        _, rows = json.loads((OPS / "selection.json").read_text())
+        names_to_pack = [*package_files(rows), "data.tsv", "selection.json"]
+        files = {name: (OPS / name).read_text(encoding="utf-8") for name in names_to_pack}
         config = OPS / "build.json"
-        config.write_text(json.dumps(build_config(project, args.bucket, files)))
+        config.write_text(json.dumps(build_config(project, args.bucket, files, rows)))
         cmd = [args.gcloud, "builds", "submit", "--no-source", "--async", "--config=" + str(config),
                "--format=value(id)", *flags]
         args.release = subprocess.check_output(cmd, text=True).strip()
@@ -114,9 +145,7 @@ def main():
     if len(set(names)) != len(names) or any(not re.fullmatch("[a-z0-9][a-z0-9-]*", n) for n in names):
         parser.error("Expected distinct recipe names")
     sets, rows = declarations(OPS, OPS.parent / "Laplace-Engine/recipes", names)
-    files = list(package("Laplace-Operations", OPS, [*FILES, "cloud/publish.py", "cloud/installation.json"]))
-    if any(row[1] == "gutenberg" for row in rows):
-        files.extend(package("Laplace-Operations", OPS, ["gutenberg.tsv"]))
+    files = list(package("Laplace-Operations", OPS, [*package_files(rows), "cloud/publish.py", "cloud/installation.json"]))
     files.extend([("Laplace-Operations/selection.json", json.dumps([sets, rows]).encode()),
                   ("Laplace-Operations/data.tsv", "".join("\t".join(row)+"\n" for row in rows).encode())])
     command = ["python3", "-B", "cloud/publish.py", "--worker", "--gcloud", args.gcloud,
@@ -125,7 +154,8 @@ def main():
         command.extend(["--release", args.release])
     if args.pin_only:
         command.append("--pin-only")
-    result = execute(args.control, files, command, timeout=1500)
+    exec_timeout = 3900 if any(row[1] in HEAVY_KINDS for row in rows) else 1500
+    result = execute(args.control, files, command, timeout=exec_timeout)
     if result.returncode:
         raise SystemExit(result.returncode)
     pin, manifest = json.loads(result.stdout)

@@ -85,6 +85,7 @@ jobs:
             ./Laplace-Operations/workspace-code.sh ingest
           else
             read -r -a selected <<< "$SOURCES"
+            ./Laplace-Operations/data.sh ensure "${selected[@]}"
             ./Laplace-Operations/ingest.sh "${selected[@]}"
           fi
       - name: the database, read

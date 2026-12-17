@@ -286,6 +286,8 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: { persist-credentials: false, path: Laplace-Operations, clean: false }
+      - name: ensure declared fetchable datasets are staged
+        run: ./Laplace-Operations/data.sh ensure
       - name: the ingest, its status, and its measurements
         run: ./Laplace-Operations/ingest.sh
       - name: the database holds the stamp it was seeded from

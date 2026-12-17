@@ -39,6 +39,37 @@ def load_snapshot(path):
     return snapshot
 
 
+def _is_safe_rel_dir(name):
+    path = PurePosixPath(name)
+    return (bool(path.parts) and not path.is_absolute() and path.as_posix() == name
+            and "\\" not in name and ".." not in path.parts and "." not in path.parts
+            and all(re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9._-]*", part) for part in path.parts))
+
+
+def _restore_release_archive(root, snapshot, source_dir, spec):
+    """Download, verify, and unpack a packed dataset archive from a laplace.corpus/v1 release."""
+    obj_rel = spec["object"]
+    sha, generation, expected_bytes = spec["sha256"], spec["generation"], spec["bytes"]
+    if (not re.fullmatch(r"archives/[a-zA-Z0-9][a-zA-Z0-9._-]*\.tar\.gz", obj_rel)
+            or not re.fullmatch("[0-9a-f]{64}", sha) or not re.fullmatch("[1-9][0-9]*", generation)):
+        raise ValueError("Invalid packed release archive reference")
+    if not 0 < expected_bytes < shutil.disk_usage(root).free:
+        raise ValueError("Packed archive exceeds available scratch storage")
+    archive_path = root / f".{source_dir.replace('/', '__')}.tar.gz"
+    uri = f"gs://{snapshot['bucket']}/corpus/releases/{snapshot['release']}/{obj_rel}#{generation}"
+    subprocess.run(["gcloud", "storage", "cp", "--quiet", uri, str(archive_path)], check=True)
+    try:
+        if archive_path.stat().st_size != expected_bytes or archive_sha256(archive_path) != sha:
+            raise ValueError(f"Packed corpus archive digest mismatch for {source_dir}")
+        count, total = unpack(archive_path, root, source_dir)
+    finally:
+        archive_path.unlink(missing_ok=True)
+    expected_subset = {k: v for k, v in snapshot["files"].items() if k.startswith(source_dir + "/")}
+    if inventory(root, [source_dir]) != expected_subset:
+        raise ValueError(f"Unpacked archive contents disagree with pinned manifest for {source_dir}")
+    print(f"{source_dir} verified {count} files ({total} bytes) from packed archive", file=sys.stderr, flush=True)
+
+
 @contextmanager
 def release_roots(snapshots, directory):
     """Expose independent pinned sets together. No corpus bytes cross the controller."""
@@ -47,13 +78,19 @@ def release_roots(snapshots, directory):
     with ExitStack() as stack:
         for snapshot in snapshots:
             prefix = stack.enter_context(verified_release(snapshot))
+            archives = snapshot.get("archives") or {}
             for name in sorted(set(snapshot["sources"].values())):
-                if len(PurePosixPath(name).parts) != 1 or name in (".", "..", "/"):
-                    raise ValueError("Expected a single dataset directory")
-                dest = root / name
+                if not _is_safe_rel_dir(name):
+                    raise ValueError("Expected a safe relative dataset directory")
+                dest = root / PurePosixPath(name)
                 if dest.is_symlink() or dest.exists():
                     raise ValueError(f"Conflicting dataset releases for {name}")
-                stack.enter_context(read_only_mount(snapshot, prefix + "/" + name, dest))
+                if name in archives:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    _restore_release_archive(root, snapshot, name, archives[name])
+                else:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    stack.enter_context(read_only_mount(snapshot, prefix + "/" + name, dest))
         yield root
 
 
@@ -61,27 +98,62 @@ def validate_release(snapshot):
     if snapshot["schema"] != "laplace.corpus/v1" or not re.fullmatch("[0-9a-f-]{36}", snapshot["release"]):
         raise ValueError("Unknown release format")
     expected = snapshot["files"]
-    if not expected or expected.keys() != snapshot["generations"].keys():
+    if not expected:
         raise ValueError("Missing pinned object generation")
+    source_dirs = set(snapshot["sources"].values())
+    if not source_dirs or any(not _is_safe_rel_dir(d) for d in source_dirs):
+        raise ValueError("Invalid source directory in release")
+    archives = snapshot.get("archives") or {}
+    if not set(archives) <= source_dirs:
+        raise ValueError("Packed archive references undeclared source directory")
+    for source_dir, spec in archives.items():
+        if (not isinstance(spec, dict)
+                or not re.fullmatch(r"archives/[a-zA-Z0-9][a-zA-Z0-9._-]*\.tar\.gz", spec.get("object", ""))
+                or not isinstance(spec.get("bytes"), int) or spec["bytes"] <= 0
+                or not re.fullmatch("[0-9a-f]{64}", spec.get("sha256", ""))
+                or not re.fullmatch("[1-9][0-9]*", spec.get("generation", ""))):
+            raise ValueError(f"Invalid packed archive metadata for {source_dir}")
+    packed_prefixes = tuple(d + "/" for d in archives)
+    expected_direct = {k for k in expected if not k.startswith(packed_prefixes)}
+    if expected_direct != set(snapshot["generations"].keys()):
+        raise ValueError("Missing pinned object generation")
+    covered_sources = set()
     for name, (size, digest) in expected.items():
         path = PurePosixPath(name)
+        matched_src = next((d for d in source_dirs if name.startswith(d + "/")), None)
         if (path.is_absolute() or len(path.parts) < 2 or path.as_posix() != name or "\\" in name or
-                path.parts[0] not in snapshot["sources"].values() or ".." in path.parts or size < 0 or
+                matched_src is None or ".." in path.parts or size < 0 or
                 not re.fullmatch("[0-9a-f]{64}", digest) or
-                not re.fullmatch("[1-9][0-9]*", snapshot["generations"][name])):
+                (name in snapshot["generations"] and not re.fullmatch("[1-9][0-9]*", snapshot["generations"][name]))):
             raise ValueError("Invalid pinned input")
-    if {PurePosixPath(key).parts[0] for key in expected} != set(snapshot["sources"].values()):
+        covered_sources.add(matched_src)
+    if covered_sources != source_dirs:
         raise ValueError("Incomplete release")
 
 
 def check_objects(snapshot, prefix):
-    uri = f"gs://{snapshot['bucket']}/{prefix}/"
-    rows = json.loads(subprocess.check_output(["gcloud", "storage", "ls", "--recursive", "--json", uri],
-                                               timeout=120))
-    actual = {item["metadata"]["name"]: (str(item["metadata"]["generation"]), int(item["metadata"]["size"]))
-              for item in rows if "name" in item.get("metadata", {}) and "generation" in item["metadata"]}
-    expected = {prefix + "/" + name: (version, snapshot["files"][name][0])
-                for name, version in snapshot["generations"].items()}
+    release_prefix = "corpus/releases/" + snapshot["release"]
+    expected = {}
+    if snapshot["generations"]:
+        for name, version in snapshot["generations"].items():
+            expected[prefix + "/" + name] = (version, snapshot["files"][name][0])
+    archives = snapshot.get("archives") or {}
+    for spec in archives.values():
+        expected[release_prefix + "/" + spec["object"]] = (spec["generation"], spec["bytes"])
+    actual = {}
+    check_prefixes = []
+    if snapshot["generations"]:
+        check_prefixes.append(prefix + "/")
+    if archives:
+        check_prefixes.append(release_prefix + "/archives/")
+    for sub in check_prefixes:
+        uri = f"gs://{snapshot['bucket']}/{sub}"
+        rows = json.loads(subprocess.check_output(["gcloud", "storage", "ls", "--recursive", "--json", uri],
+                                                   timeout=120))
+        for item in rows:
+            meta = item.get("metadata", {})
+            if "name" in meta and "generation" in meta:
+                actual[meta["name"]] = (str(meta["generation"]), int(meta["size"]))
     if actual != expected:
         raise ValueError(f"Pinned paths, sizes or versions differ ({len(actual)} observed, {len(expected)} expected)")
 
@@ -101,9 +173,8 @@ def verified_release(snapshot):
 
 @contextmanager
 def mounted(snapshot, directory):
-    with verified_release(snapshot) as prefix:
-        with read_only_mount(snapshot, prefix, directory / "objects") as mount:
-            yield mount
+    with release_roots([snapshot], directory) as root:
+        yield root
 
 
 @contextmanager
@@ -139,13 +210,15 @@ def restore(root, source, spec, bucket):
 
 def unpack(path, root, source):
     count = total = 0
+    source_parts = PurePosixPath(source).parts
+    source_root = (root / PurePosixPath(source)).resolve()
     with tarfile.open(path, mode="r|gz") as tar:
         for member in tar:
             name = PurePosixPath(member.name)
             target = root / name
-            if (not member.isfile() or len(name.parts) < 2 or name.parts[0] != source
+            if (not member.isfile() or len(name.parts) <= len(source_parts) or name.parts[:len(source_parts)] != source_parts
                     or {"..", ".git", ".landed"}.intersection(name.parts) or "\\" in member.name
-                    or not target.resolve().is_relative_to(root / source)
+                    or not target.resolve().is_relative_to(source_root)
                     or not 0 <= member.size < shutil.disk_usage(root).free):
                 raise ValueError("Invalid or oversized corpus member")
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -163,20 +236,34 @@ def resolve_sources(names, recipes, catalog, candidates):
     allowed = set()
     for line in catalog.read_text(encoding="utf-8-sig").splitlines():
         if line and not line.startswith("#"):
-            name, kind, origin, _ = line.split("\t")
-            if kind not in ("held", "extract") and (origin.startswith("https://") or
-                    (kind == "gutenberg" and origin == gutenberg.MIRROR)):
+            name, kind, origin, into = line.split("\t")[:4]
+            if kind in ("held", "extract"):
+                continue
+            if origin.startswith("https://") or (kind == "gutenberg" and origin == gutenberg.MIRROR):
                 allowed.add(name.replace("{edition}", "*"))
+            elif kind == "notation" and origin == "corpora/notation.tsv":
+                allowed.add(name)
+            elif kind == "wikidata-cartridge" and re.fullmatch(r"[a-z0-9][a-z0-9-]*", origin):
+                allowed.add(f"Wikidata/{into}".strip("/"))
     selected = {}
     for name in names:
         if not re.fullmatch("[a-z0-9][a-z0-9-]*", name):
             raise ValueError("Invalid recipe declaration")
         prefix = "root $LAPLACE_DATA/"
-        roots = {line[len(prefix):].split("/")[0] for line in
-                 (recipes / name / "source").read_text().splitlines() if line.startswith(prefix)}
-        matches = [item for item in candidates if re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9._-]*", item)
-                   and any(fnmatchcase(item, pattern) for pattern in roots)
-                   and any(fnmatchcase(item, pattern) for pattern in allowed)]
+        rel_roots = {line[len(prefix):].strip("/") for line in
+                     (recipes / name / "source").read_text(encoding="utf-8").splitlines() if line.startswith(prefix)}
+        top_roots = {rel.split("/")[0] for rel in rel_roots}
+        matches = []
+        for item in candidates:
+            if not _is_safe_rel_dir(item):
+                continue
+            if not any(fnmatchcase(item, pattern) for pattern in allowed):
+                continue
+            if "/" in item:
+                if any(rel == item or rel.startswith(item + "/") or fnmatchcase(item, rel) for rel in rel_roots):
+                    matches.append(item)
+            elif any(fnmatchcase(item, pattern) for pattern in top_roots):
+                matches.append(item)
         if len(matches) != 1:
             raise ValueError(f"{name} requires one public source edition, found {len(matches)}")
         selected[name] = matches[0]

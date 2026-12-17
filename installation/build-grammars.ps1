@@ -48,7 +48,9 @@ function Grammar-Receipt([string]$Path, [string]$Key, [object[]]$Files) {
 }
 $sourceRoot = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Source))
 $destination = [IO.Path]::GetFullPath($Output)
-. "$PSScriptRoot/../toolchain/windows/devshell.ps1"
+if (-not ($env:VSCMD_VER -and (Get-Command icx.exe -ErrorAction SilentlyContinue) -and (Get-Command tree-sitter.exe -ErrorAction SilentlyContinue))) {
+    . "$PSScriptRoot/../toolchain/windows/devshell.ps1"
+}
 if (-not $BuildDirectory) { $BuildDirectory = Join-Path $env:LAPLACE_BUILD 'deps/grammars' }
 $BuildDirectory = [IO.Path]::GetFullPath($BuildDirectory)
 if (-not $ExternalSource) { $ExternalSource = $env:LAPLACE_GRAMMAR_SRC }
@@ -67,10 +69,19 @@ foreach ($root in $roots) {
     }
 }
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
+# Stage pinned PDFium + redistribution notices beside the Engine's grammars
+# (exact parity with Laplace-Engine/tools/build_grammars.sh on Linux).
+$pdfRecipe = [IO.Path]::GetFullPath((Join-Path $sourceRoot '../../pdf.recipe'))
+$pdfPreparer = [IO.Path]::GetFullPath((Join-Path $sourceRoot '../../../tools/prepare_pdfium.py'))
+if ((Test-Path -LiteralPath $pdfRecipe -PathType Leaf) -and (Test-Path -LiteralPath $pdfPreparer -PathType Leaf)) {
+    $pdfCache = if ($env:LAPLACE_BUILD) { Join-Path $env:LAPLACE_BUILD 'deps/pdfium' } else { Join-Path $BuildDirectory '../pdfium' }
+    & python $pdfPreparer $destination $pdfCache
+    if ($LASTEXITCODE) { throw "Windows PDFium staging failed ($pdfPreparer)" }
+}
 $generator=(Get-Command tree-sitter.exe -ErrorAction Stop).Source
 $compiler=(Get-Command icx.exe -ErrorAction Stop).Source
-$builderHash=(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
-$toolchain=@($builderHash,$generator,(Get-FileHash -LiteralPath $generator).Hash,$compiler,(Get-FileHash -LiteralPath $compiler).Hash,
+$genToolchain=@($generator,(Get-FileHash -LiteralPath $generator).Hash)
+$compileToolchain=@($compiler,(Get-FileHash -LiteralPath $compiler).Hash,
     $env:INCLUDE,$env:LIB,$env:LIBPATH,$env:VCToolsVersion,$env:WindowsSDKVersion)
 $generatedCount=0; $compiledCount=0; $reusedCount=0
 $parsers = @(Get-ChildItem -LiteralPath $roots -Filter parser.c -Recurse -File | Where-Object { $_.Directory.Name -eq 'src' -and $_.FullName -notmatch '\\node_modules\\' } | ForEach-Object {
@@ -120,8 +131,9 @@ foreach ($definition in $definitions) {
     $relative = [IO.Path]::GetRelativePath($package.FullName, $definition.FullName).Replace('\','/')
     $generationReceipt=Join-Path $generated 'generate.receipt.json'
     $generationInputs=Grammar-Files @($package.FullName,(Join-Path $package.Parent.FullName 'common')) @('.js','.mjs','.cjs','.json')
-    $generationKey=Grammar-Key $generationInputs ($toolchain+@('generate','--abi=15','--js-runtime=native',$relative))
+    $generationKey=Grammar-Key $generationInputs ($genToolchain+@('generate','--abi=15','--js-runtime=native',$relative))
     if ($Force -or -not (Grammar-Current $generationReceipt $generationKey)) {
+        Write-Host "Generating grammar $($package.Name)..."
         $previousLibdir = $env:TREE_SITTER_LIBDIR
         $tmpLog = "$log.$PID.$([guid]::NewGuid().ToString('N').Substring(0,8)).tmp"
         try {
@@ -174,9 +186,10 @@ foreach ($entry in $parsers) {
     $arguments = @('--driver-mode=gcc','-O2','-shared','-fms-runtime-lib=dll',"-Wl,/NODEFAULTLIB:libcmt,/EXPORT:$($match.Groups[1].Value)",
         ('-I' + $parser.DirectoryName), ('-I' + $entry.ScannerRoot), ('-I' + $entry.CommonRoot), '-o', $binary) + $sources
     $compilationInputs=Grammar-Files @($parser.DirectoryName,$entry.ScannerRoot,$entry.CommonRoot) @('.c','.cc','.cpp','.h','.hpp','.inc','.inl')
-    $compilationKey=Grammar-Key $compilationInputs ($toolchain+$arguments)
+    $compilationKey=Grammar-Key $compilationInputs ($compileToolchain+$arguments)
     $compilationReceipt=$binary+'.receipt.json'
     if ($Force -or -not (Grammar-Current $compilationReceipt $compilationKey)) {
+        Write-Host "Compiling grammar $name..."
         # Readers can retain the current DLL for an entire ingestion. Link in
         # a sibling directory first so a failed compiler leaves it intact.
         $staging = Join-Path $destination ('.link-' + [guid]::NewGuid().ToString('N'))
