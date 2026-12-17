@@ -843,7 +843,7 @@ database-client(){ part 'host-local substrate credentials'
   install -m 755 "$here/network/tailscale-dns.sh" /usr/local/libexec/laplace-tailscale-dns
   install -m 755 "$sync_source" /usr/local/libexec/laplace-database-sync.py
   {
-    printf '#!/bin/bash\nset -euo pipefail\n/usr/local/libexec/laplace-tailscale-dns --apply >/dev/null\n. /usr/local/libexec/laplace-operation-lock.sh\nLAPLACE_HOST_LOCK_WAIT_SECONDS=${LAPLACE_HOST_LOCK_WAIT_SECONDS:-wait} LAPLACE_HOST_LOCK=%q laplace_host_lock exclusive\nexport LAPLACE_HOST_LOCK_FD=8\nexec python3 /usr/local/libexec/laplace-database-sync.py ' "${LAPLACE_HOST_LOCK:-/run/lock/laplace/host-resource.lock}"
+    printf '#!/bin/bash\nset -euo pipefail\n/usr/local/libexec/laplace-tailscale-dns --apply >/dev/null\n. /usr/local/libexec/laplace-operation-lock.sh\nLAPLACE_HOST_LOCK_WAIT_SECONDS=${LAPLACE_HOST_LOCK_WAIT_SECONDS:-0} LAPLACE_HOST_LOCK=%q laplace_host_lock shared || exit 0\nexport LAPLACE_HOST_LOCK_FD=8\nexec python3 /usr/local/libexec/laplace-database-sync.py ' "${LAPLACE_HOST_LOCK:-/run/lock/laplace/host-resource.lock}"
     printf '%q ' "${args[@]}"
     printf '\n'
   } > /usr/local/libexec/laplace-database-refresh
