@@ -235,6 +235,28 @@ class SubstrateCompatibility(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'failed to fingerprint'):
                         selector.validate_substrate_receipt(root, receipt)
 
+    def test_activate_writes_state_file_into_isolated_users_log_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prefix = root / "opt"
+            (prefix / "app/logs").mkdir(parents=True)
+            private_home = root / "api-state"
+            private_logs = private_home / "logs"
+            private_logs.mkdir(parents=True)
+            account = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid(), pw_dir=str(private_home))
+            calls = []
+
+            def run(arguments, **kwargs):
+                calls.append(arguments)
+                return subprocess.CompletedProcess(arguments, 0, "", "")
+
+            with patch.object(selector.pwd, "getpwnam", return_value=account), \
+                    patch.object(selector.subprocess, "run", side_effect=run):
+                selector.activate("laplace-api", prefix, "http://127.0.0.1:5187")
+            verify_cmd = calls[1]
+            self.assertEqual(verify_cmd[verify_cmd.index("--state-file") + 1],
+                             str(private_logs / "substrate-selection-verification.json"))
+
 
 if __name__ == "__main__":
     unittest.main()
