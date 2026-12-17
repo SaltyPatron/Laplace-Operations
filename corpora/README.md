@@ -40,6 +40,13 @@ $ids = "{$subject,$claim,$record}"
 psql -XwqAt -h HART-DESKTOP -d laplace -v ids=$ids -f corpora/inspect_evidence.sql
 ```
 
+Supply named witness sets to compare the native scoped standings for those same handles in one snapshot. Each `scoped` entry is null when the selected witnesses supply no standing. An empty set selects no witnesses. The `consensus` field always reads the stored row, even when the selected set is empty. A parent can have a scoped result through containment while its stored row is absent.
+
+```powershell
+$scopes = @{first=@($first); second=@($second); both=@($first,$second); neither=@()} | ConvertTo-Json -Compress
+psql -XwqAt -h HART-DESKTOP -d laplace -v ids=$ids -v "scopes=$scopes" -f corpora/inspect_evidence.sql
+```
+
 Current inventories include the November PDF note and December PDF manuscript. Pass --legacy-without-pdf when verifying or rendering older receipts that omit those files. For an existing native run, give riemann_roots.py the completed --trunks log with --read-log. It checks every input checksum and requires an exact one-to-one correspondence of paths before accepting roots.
 
 Use the installed engine and its matching client configuration for these checks. Run verify_project_readings.py with a Python installation containing pypdfium2. It checks every package against the JSON source, compares TOML settings with tomllib, and compares every PDF page handle with the native reading of a separate plain text extraction. verify_bibliography.py compares cited keys and referenced labels with the actual manuscript definitions and walks the cited item's subtree to the source URL. The URL-to-file check uses the locally staged acquisition manifest and digest. It does not grant that manifest the authority of a proof author.
