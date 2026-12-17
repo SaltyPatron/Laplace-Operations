@@ -48,6 +48,36 @@ def verify_inputs(root, paths, jobs):
             list(pool.map(check, group))
 
 
+def check_readings(root, source, relations):
+    # Edition checks against the source bytes. They never supply input, claims
+    # or identities to the reader. The release manifests bind these controls.
+    required = {"imported module", "declared identifier", "declaration signature",
+                "implemented by", "declared namespace", "ends scope", "resolved revision"}
+    missing = sorted(key for key in required if not relations[key])
+    if missing or relations["referenced identifier"]:
+        raise ValueError(f"Missing roles {missing} or independent lexical identifier testimony")
+    if source != "openai-erh-2026":
+        return
+    paper, = root.glob("preprints/*/build/main.tex")
+    text = paper.read_text(encoding="utf8")
+    # Counts here are placements, not distinct claims. Multiple identical
+    # references may be carried by one attestation with a larger token count.
+    controls = {
+        "defines label": text.count(r"\label{"),
+        "references label": len(re.findall(r"\\(?:auto|eq|c|C|page)?ref\{", text)),
+        "cites": sum(item.count(",") + 1 for item in re.findall(r"\\cite(?:\[[^]]+\])?\{([^}]+)\}", text)),
+        "environment name": text.count(r"\begin{") + text.count(r"\newtheorem{"),
+        "theorem title": text.count(r"\newtheorem{"),
+    }
+    for role, expected in controls.items():
+        if not expected or relations[role] != expected:
+            raise ValueError(f"Expected {expected} {role} placements, received {relations[role]}")
+    for role in ("environment options", "macro expansion", "theorem counter", "formula",
+                 "declared section", "bibliography key", "contains sorry placeholder"):
+        if not relations[role]:
+            raise ValueError(f"Missing {role} in {source}")
+
+
 def read_source(args, root, paths):
     if args.read_log:
         return args.read_log.read_text(encoding="utf8")
@@ -117,6 +147,8 @@ def main():
         roots[path] = digest
     if roots.keys() != paths.keys():
         raise ValueError(f"Missing inputs {sorted(paths.keys() - roots.keys())[:5]}")
+    if not args.legacy_without_pdf:
+        check_readings(root, args.source, relations)
     result = dict(source=args.source, observations=observations, relations=relations,
                   files=[[p, paths[p], roots[p]] for p in paths])
     args.output.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")

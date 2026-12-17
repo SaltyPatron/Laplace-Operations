@@ -8,6 +8,7 @@ import re
 import subprocess
 
 from riemann_roots import manifest
+from riemann_displays import verify_displays
 
 
 def main():
@@ -138,6 +139,8 @@ def main():
             if count < 1 or observed.get(relation) != str(count):
                 raise ValueError(f"{relation} mismatch for {link}: {observed} vs {count}")
         report["label"] = {link: observed}
+        if args.roots and not args.legacy_without_pdf:
+            report["math_environments"] = verify_displays(read, raw, witness)
         filename = "ExtendedRiemannHypothesis.lean"
         if f"\\texttt{{{filename}}}".encode() not in raw:
             raise ValueError("The manuscript no longer mentions the comparator filename")

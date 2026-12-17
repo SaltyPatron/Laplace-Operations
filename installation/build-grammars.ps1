@@ -145,8 +145,36 @@ foreach ($entry in $parsers) {
     $compilationKey=Grammar-Key $compilationInputs ($toolchain+$arguments)
     $compilationReceipt=$binary+'.receipt.json'
     if ($Force -or -not (Grammar-Current $compilationReceipt $compilationKey)) {
-        & $compiler @arguments *> $log
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $binary)) { throw "Grammar $name failed; compiler output: $log" }
+        # Readers can retain the current DLL for an entire ingestion. Link in
+        # a sibling directory first so a failed compiler leaves it intact.
+        $staging = Join-Path $destination ('.link-' + [guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($staging)
+        $pending = Join-Path $staging ([IO.Path]::GetFileName($binary))
+        $arguments[[array]::IndexOf($arguments, '-o') + 1] = $pending
+        try {
+            & $compiler @arguments *> $log
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $pending)) { throw "Grammar $name failed; compiler output: $log" }
+            foreach ($ext in 'lib','exp') {
+                $sidecar = [IO.Path]::ChangeExtension($pending, $ext)
+                if (Test-Path -LiteralPath $sidecar) {
+                    [IO.File]::Move($sidecar, [IO.Path]::ChangeExtension($binary, $ext), $true)
+                }
+            }
+            try { [IO.File]::Move($pending, $binary, $true) }
+            catch [IO.IOException], [UnauthorizedAccessException] {
+                # Windows allows renaming an image in use even when replacing
+                # its contents is denied. Restore it if activation fails.
+                $previous = $binary + '.old-' + [guid]::NewGuid().ToString('N')
+                [IO.File]::Move($binary, $previous)
+                try { [IO.File]::Move($pending, $binary) }
+                catch { [IO.File]::Move($previous, $binary); throw }
+                try { [IO.File]::Delete($previous) }
+                catch { Write-Verbose "Mapped grammar retained at $previous" }
+            }
+        } finally {
+            foreach ($ext in 'dll','lib','exp') { [IO.File]::Delete([IO.Path]::ChangeExtension($pending, $ext)) }
+            if (-not [IO.Directory]::GetFileSystemEntries($staging).Length) { [IO.Directory]::Delete($staging) }
+        }
         Grammar-Receipt $compilationReceipt $compilationKey @(Get-Item -LiteralPath $binary)
         $compiledCount++
         Write-Host "Built grammar $name"
