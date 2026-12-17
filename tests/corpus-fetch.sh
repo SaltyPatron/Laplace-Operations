@@ -58,3 +58,15 @@ ensure_again=$(LAPLACE_RECIPES="$dir/recipes" bash "$dir/data.sh" ensure lex pri
 printf '%s\n' "$ensure_again" | grep -q 'all declared fetchable sets present'
 # unknown source fails loudly
 if LAPLACE_RECIPES="$dir/recipes" bash "$dir/data.sh" ensure nonexistent-source 2>/dev/null; then exit 1; fi
+# ingest.sh ensure_sources_data skips flags/paths/LAPLACE_SKIP_DATA_ENSURE and fetches missing source sets
+eval "$(sed -n '/^ensure_sources_data(){/,/^}/p' "$root/ingest.sh")"
+here=$dir
+rm -rf "$dir/data/LaTeX-Math"
+LAPLACE_RECIPES="$dir/recipes" ensure_sources_data --plan latex-note
+test ! -f "$dir/data/LaTeX-Math/notation.tsv"
+LAPLACE_RECIPES="$dir/recipes" ensure_sources_data "$dir/corpora/notation.tsv"
+test ! -f "$dir/data/LaTeX-Math/notation.tsv"
+LAPLACE_SKIP_DATA_ENSURE=1 LAPLACE_RECIPES="$dir/recipes" ensure_sources_data latex-note
+test ! -f "$dir/data/LaTeX-Math/notation.tsv"
+LAPLACE_RECIPES="$dir/recipes" ensure_sources_data latex-note
+cmp "$dir/corpora/notation.tsv" "$dir/data/LaTeX-Math/notation.tsv"

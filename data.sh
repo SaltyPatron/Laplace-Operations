@@ -22,7 +22,32 @@ if [ -z "$recipes" ] || [ ! -d "$recipes" ]; then
     recipes=$LAPLACE_SRC/Laplace-Engine/recipes
   fi
 fi
-PYTHON=${LAPLACE_PYTHON:-$(command -v python3 2>/dev/null || command -v python 2>/dev/null || echo python3)}
+resolve_python(){
+  local cand out
+  for cand in "${LAPLACE_PYTHON:-}" python3 python; do
+    [ -n "$cand" ] || continue
+    if "$cand" -c 'import sys' >/dev/null 2>&1; then
+      printf '%s' "$cand"
+      return 0
+    fi
+  done
+  if command -v py >/dev/null 2>&1; then
+    out=$(py -3 -c 'import sys; print(sys.executable)' 2>/dev/null | tr -d '\r' || true)
+    if [ -n "$out" ] && "$out" -c 'import sys' >/dev/null 2>&1; then
+      printf '%s' "$out"
+      return 0
+    fi
+  fi
+  if command -v uv >/dev/null 2>&1; then
+    out=$(uv python find --offline 2>/dev/null | head -1 | tr -d '\r' || true)
+    if [ -n "$out" ] && "$out" -c 'import sys' >/dev/null 2>&1; then
+      printf '%s' "$out"
+      return 0
+    fi
+  fi
+  printf '%s' "${LAPLACE_PYTHON:-python3}"
+}
+PYTHON=$(resolve_python)
 rows(){ grep -v '^#' "$manifest" | grep .; }
 sets(){ rows | cut -f1 | sed 's/-{edition}$/-*/' | sort -u; }                   # a release set's directory carries its edition
 set_dir_glob(){ local s=$1 into
@@ -193,10 +218,10 @@ case $op in
   ensure)
     mkdir -p "$LAPLACE_DATA"
     [ -d "$recipes" ] || { echo "data: recipes directory not found: $recipes" >&2; exit 2; }
-    missing_raw=$("$PYTHON" - "$manifest" "$recipes" "$LAPLACE_DATA" "${LAPLACE_SOURCES:-}" "$@" <<'PY'
+    missing_raw=$("$PYTHON" - "$manifest" "$recipes" "$LAPLACE_DATA" "${LAPLACE_SOURCES:-}" "${LAPLACE_ENSURE_KNOWN_ONLY:-0}" "$@" <<'PY'
 import fnmatch, os, pathlib, sys
-manifest_path, recipes_dir, data_dir, default_sources = sys.argv[1:5]
-requested = [a for a in sys.argv[5:] if a and not a.startswith("-")]
+manifest_path, recipes_dir, data_dir, default_sources, known_only = sys.argv[1:6]
+requested = [a for a in sys.argv[6:] if a and not a.startswith("-")]
 rows = [line.split("\t") for line in pathlib.Path(manifest_path).read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.startswith("#")]
 # Parse recipe sources, aliases, after dependencies, and $LAPLACE_DATA roots/files.
@@ -233,6 +258,8 @@ seen = set()
 def visit(tok):
     canon = aliases.get(tok)
     if canon is None:
+        if known_only == "1":
+            return
         sys.stderr.write(f"Unknown source: {tok}\n")
         sys.exit(2)
     if canon in seen: return
@@ -288,7 +315,7 @@ PY
       [ -n "$line" ] && missing+=("$line")
     done <<< "$missing_raw"
     if [ "${#missing[@]}" -eq 0 ]; then
-      echo "data: all declared fetchable sets present under $LAPLACE_DATA"
+      [ "${LAPLACE_ENSURE_KNOWN_ONLY:-0}" = 1 ] || echo "data: all declared fetchable sets present under $LAPLACE_DATA"
       exit 0
     fi
     echo "data: fetching missing declared sets: ${missing[*]}"

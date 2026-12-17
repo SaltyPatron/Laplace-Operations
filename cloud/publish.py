@@ -63,12 +63,11 @@ def build_config(project, bucket, files, rows=None):
     if len(payload) > 65000:
         raise ValueError(f"Acquisition package exceeds builder environment limit ({len(payload)} > 65000)")
     heavy = bool(rows and any(row[1] in HEAVY_KINDS for row in rows))
-    machine = "E2_STANDARD_4" if heavy else "E2_STANDARD_2"
     timeout = "3600s" if heavy else "600s"
     return dict(serviceAccount=f"projects/{project}/serviceAccounts/laplace-corpus-publisher@{project}.iam.gserviceaccount.com",
                 steps=[dict(id="acquire", name=IMAGE, entrypoint="python3", args=["-c", BOOT],
                             env=["PACKAGE=" + payload, "RELEASE=$BUILD_ID", "BUCKET=" + bucket])],
-                options=dict(logging="CLOUD_LOGGING_ONLY", machineType=machine), timeout=timeout)
+                options=dict(logging="CLOUD_LOGGING_ONLY", machineType="E2_STANDARD_2"), timeout=timeout)
 
 
 def submit(args):

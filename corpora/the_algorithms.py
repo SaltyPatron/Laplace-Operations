@@ -52,7 +52,12 @@ def ensure_repo(dest: Path, url: str, commit: str, fetch: bool):
             print(f"Fetching {url} @ {commit[:12]}...", flush=True)
             subprocess.run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", commit], check=True)
             subprocess.run(
-                ["git", "-C", str(dest), "-c", "advice.detachedHead=false", "checkout", "-q", "--force", commit],
+                [
+                    "git", "-C", str(dest),
+                    "-c", "advice.detachedHead=false",
+                    "-c", "core.symlinks=false",
+                    "checkout", "-q", "--force", commit,
+                ],
                 check=True,
             )
 

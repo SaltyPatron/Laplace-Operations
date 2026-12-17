@@ -316,7 +316,7 @@ class CloudCorpus(unittest.TestCase):
         files["selection.json"] = json.dumps([sets, rows])
         cfg = publish.build_config("test-proj", "test-bucket", files, rows)
         self.assertEqual(cfg["timeout"], "3600s")
-        self.assertEqual(cfg["options"]["machineType"], "E2_STANDARD_4")
+        self.assertEqual(cfg["options"]["machineType"], "E2_STANDARD_2")
 
         candidates = [
             "OpenMath", "Unicode-Math", "LaTeX-Math",

@@ -62,7 +62,18 @@ flock -n 9 || { echo "an ingest of $db is already running (pid $(cat "$lock.pid"
 echo $$ > "$lock.pid"
 . "$here/operation-events.sh"
 laplace_operation_start ingest
+ensure_sources_data(){
+  [ "${LAPLACE_SKIP_DATA_ENSURE:-0}" = 1 ] && return 0
+  [ -f "$here/data.sh" ] || return 0
+  for tok in "$@"; do
+    case "$tok" in -*|*/*|*\\*) return 0 ;; esac
+    [ -e "$tok" ] && return 0
+  done
+  LAPLACE_ENSURE_KNOWN_ONLY=1 bash "$here/data.sh" ensure "$@"
+}
+
 if [ "$installed" = 1 ]; then
+  laplace_step ensure_data ensure_sources_data "$@"
   laplace_step ingest "$prefix/bin/laplace" ingest "$@"
   laplace_step status "$prefix/bin/laplace" status
   exit 0
@@ -123,6 +134,8 @@ statements_summary(){ sql "SELECT calls, round(total_exec_time / 1000) AS s, rou
                         | tee "$log/statements.txt"; }
 sql "SELECT pg_stat_statements_reset()" >/dev/null || echo "  pg_stat_statements was not emptied: the statements report counts from before this run" >&2
 
+# shellcheck disable=SC2086
+laplace_step ensure_data ensure_sources_data ${*:-$LAPLACE_SOURCES}
 # shellcheck disable=SC2086
 laplace_step ingest     prof laplace ingest ${*:-$LAPLACE_SOURCES}                     # the sources named, or every source in order
 wal_stop

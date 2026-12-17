@@ -56,7 +56,12 @@ def stage(root: Path, fetch: bool = False):
             print(f"Fetching pinned Mathlib4 commit {PINNED_COMMIT[:12]}...", flush=True)
             subprocess.run(["git", "-C", str(repo_dir), "fetch", "--depth", "1", "origin", PINNED_COMMIT], check=True)
             subprocess.run(
-                ["git", "-C", str(repo_dir), "-c", "advice.detachedHead=false", "checkout", "-q", "--force", PINNED_COMMIT],
+                [
+                    "git", "-C", str(repo_dir),
+                    "-c", "advice.detachedHead=false",
+                    "-c", "core.symlinks=false",
+                    "checkout", "-q", "--force", PINNED_COMMIT,
+                ],
                 check=True,
             )
 

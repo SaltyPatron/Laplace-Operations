@@ -12,6 +12,25 @@ if (-not (Test-Path -LiteralPath $laplace -PathType Leaf)) {
     throw 'The modular client is not installed. Run setup.ps1 client for this host before ingestion.'
 }
 $isPreview = ($Sources -contains '--plan') -or ($Sources -contains '--no-load')
+$isSourceMode = ($env:LAPLACE_SKIP_DATA_ENSURE -ne '1') -and (-not $isPreview)
+if ($isSourceMode -and $Sources.Count -gt 0) {
+    foreach ($tok in $Sources) {
+        if ($tok.StartsWith('-') -or $tok.Contains('/') -or $tok.Contains('\') -or (Test-Path -LiteralPath $tok)) {
+            $isSourceMode = $false
+            break
+        }
+    }
+}
+if ($isSourceMode -and (Test-Path -LiteralPath "$PSScriptRoot/laplace.ps1" -PathType Leaf)) {
+    $prevKnownOnly = $env:LAPLACE_ENSURE_KNOWN_ONLY
+    try {
+        $env:LAPLACE_ENSURE_KNOWN_ONLY = '1'
+        & pwsh -NoProfile -File "$PSScriptRoot/laplace.ps1" data ensure -Target desktop @Sources
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } finally {
+        $env:LAPLACE_ENSURE_KNOWN_ONLY = $prevKnownOnly
+    }
+}
 $lockStream = $null
 if (-not $isPreview) {
     $lockRoot = if ($env:LAPLACE_LOCKS) { $env:LAPLACE_LOCKS } elseif ($env:LAPLACE_WORK) { $env:LAPLACE_WORK } else { [IO.Path]::GetTempPath() }
