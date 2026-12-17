@@ -109,14 +109,20 @@ foreach ($definition in $definitions) {
     $generationKey=Grammar-Key $generationInputs ($toolchain+@('generate','--abi=15','--js-runtime=native',$relative))
     if ($Force -or -not (Grammar-Current $generationReceipt $generationKey)) {
         $previousLibdir = $env:TREE_SITTER_LIBDIR
+        $tmpLog = "$log.$PID.$([guid]::NewGuid().ToString('N').Substring(0,8)).tmp"
         try {
             $env:TREE_SITTER_LIBDIR = Join-Path $BuildDirectory 'cache'
             # QuickJS treats a Windows absolute path as a module specifier, not a file.
             # Resolve imports from the package and pass a relative grammar path.
             Push-Location $package.FullName
-            try { & $generator generate $relative --output (Join-Path $generated 'src') --abi 15 --js-runtime native *> $log }
+            try { & $generator generate $relative --output (Join-Path $generated 'src') --abi 15 --js-runtime native *> $tmpLog }
             finally { Pop-Location }
-        } finally { $env:TREE_SITTER_LIBDIR = $previousLibdir }
+        } finally {
+            $env:TREE_SITTER_LIBDIR = $previousLibdir
+            if (Test-Path -LiteralPath $tmpLog) {
+                try { [IO.File]::Move($tmpLog, $log, $true) } catch { }
+            }
+        }
         if ($LASTEXITCODE) { throw "Grammar generation failed: $log" }
         Grammar-Receipt $generationReceipt $generationKey (Grammar-Files @((Join-Path $generated 'src')) @('.c','.h','.json'))
         $generatedCount++

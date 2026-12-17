@@ -161,8 +161,15 @@ Brown	archive	https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2ab
 Games/Chess	held	https://api.chess.com/pub/player/	*.pgn
 Games/Chess	held	https://theweekinchess.com/twic	twic/
 Games/Chess	held	https://lumbrasgigabase.com/	Lumbras/
-# Verified mathematical editions. The declared preparers own the source pins and inventory.
+# Verified mathematical and algorithmic corpora. The declared preparers own the source pins and projections.
+OpenMath	openmath	https://openmath.org/cd/	originals
+Unicode-Math	unicode-math	https://www.unicode.org/Public/math/latest/MathClassEx.txt	projection
+LaTeX-Math	notation	corpora/notation.tsv	notation.tsv
+Wikidata-Catalog	wikidata-cartridge	catalog	cartridges/catalog
+Wikidata-Math	wikidata-cartridge	mathematics	cartridges/mathematics
+Metamath	metamath	https://github.com/metamath/set.mm	projection
+OEIS	oeis	https://oeis.org/	projection
+Mathlib4	mathlib4	https://github.com/leanprover-community/mathlib4.git	repo
+TheAlgorithms	the-algorithms	https://github.com/TheAlgorithms	projection
 Alpoge	alpoge	https://alpo.ge/	rh-2026-11-20
 OpenAI-Math	erh	https://github.com/openai/math	erh-2026-12-12
-OpenMath	openmath	https://openmath.org/cd/	originals
-LaTeX-Math	notation	corpora/notation.tsv	notation.tsv

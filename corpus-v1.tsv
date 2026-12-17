@@ -63,7 +63,14 @@ agent-transcripts	local	-	Private operator history
 workspace-code	local	-	Authorized repository snapshots and source history
 social-chemistry-101-validated	evaluation	-	Validation subset shares Social Chemistry lineage
 twic-validated	evaluation	-	Validation subset shares TWIC lineage
-openmath	mathematics	-	OpenMath content dictionaries with properties, uses and original documents
-latex-math	mathematics	-	Laplace notation bindings to OpenMath symbols
+openmath	mathematics	-	All 36 official OpenMath content dictionaries with clean CMPs, structured FMPs, uses and original documents
+unicode-math	mathematics	-	Unicode TR #25 MathClassEx (17.0.0), MathML entities and unicode-math LaTeX symbol crosswalk
+latex-math	mathematics	-	Expanded LaTeX and Unicode notation bindings to official OpenMath symbols
+wikidata-catalog	knowledge	-	All Wikidata property definitions (P...), datatypes, labels, descriptions and root ontology classes
+wikidata-math	mathematics	-	Wikidata math and algorithm cartridge with defining formulas (P2534), symbol qualifiers (P7235/P9758), complexities, external authority crosswalks and LaTeX AST sheet
+metamath	mathematics	-	Metamath set.mm machine-checked axioms, definitions, theorems, hypotheses, proof dependency DAG, LaTeX notation and contributor credits
+oeis	mathematics	-	On-Line Encyclopedia of Integer Sequences definitions, canonical initial term prefixes and A-number cross-references
+mathlib4	mathematics	-	Pinned Mathlib4 Lean 4 formal mathematics library matching ERH with module author credits
+the-algorithms	algorithms	-	Pinned TheAlgorithms Python and C canonical algorithm implementations parsed as Tree-sitter ASTs with category index
 alpoge-rh-2026	mathematics	-	November 20 Lean formalization, Lake project files and PDF note
 openai-erh-2026	mathematics	-	December 12 Lean formalization, challenge statements, project, LaTeX source and PDF preprint

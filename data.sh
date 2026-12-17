@@ -56,6 +56,24 @@ fetch_row(){ local set=$1 kind=$2 origin=$3 into=$4 dest
     openmath)
             python3 "$here/corpora/openmath.py" "$LAPLACE_DATA/$set" --fetch --dictionaries-only || return 1
             landed "$set" "$into" projection NOTICE.txt sources.json ;;
+    unicode-math)
+            python3 "$here/corpora/unicode_math.py" "$LAPLACE_DATA/$set" --fetch || return 1
+            landed "$set" originals projection NOTICE.txt sources.json ;;
+    wikidata-cartridge)
+            python3 "$here/corpora/wikidata_cartridge.py" "$LAPLACE_DATA/Wikidata/$into" --cartridge "$origin" --fetch || return 1
+            landed Wikidata cartridges ;;
+    metamath)
+            python3 "$here/corpora/metamath.py" "$LAPLACE_DATA/$set" --fetch || return 1
+            landed "$set" originals projection NOTICE.txt sources.json ;;
+    oeis)
+            python3 "$here/corpora/oeis.py" "$LAPLACE_DATA/$set" --fetch || return 1
+            landed "$set" originals projection NOTICE.txt sources.json ;;
+    mathlib4)
+            python3 "$here/corpora/mathlib4.py" "$LAPLACE_DATA/$set" --fetch || return 1
+            landed "$set" repo projection sources.json ;;
+    the-algorithms)
+            python3 "$here/corpora/the_algorithms.py" "$LAPLACE_DATA/$set" --fetch || return 1
+            landed "$set" python c projection sources.json ;;
     notation)
             mkdir -p "$LAPLACE_DATA/$set"
             dest="$LAPLACE_DATA/$set/$into"

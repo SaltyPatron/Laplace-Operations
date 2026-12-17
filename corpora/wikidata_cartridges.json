@@ -1,0 +1,150 @@
+{
+  "schema": "laplace.wikidata-cartridges/v1",
+  "closure_properties": [
+    "P31",
+    "P279",
+    "P9758",
+    "P2159",
+    "P9030",
+    "P4934",
+    "P61",
+    "P138",
+    "P913",
+    "P361",
+    "P527"
+  ],
+  "cartridges": {
+    "catalog": {
+      "description": "All Wikidata properties (P...) and core scientific/mathematical ontology root classes.",
+      "emit_formulas": false,
+      "include_all_properties": true,
+      "property_selectors": [],
+      "class_selectors": [],
+      "seed_ids": [
+        "Q395",
+        "Q65943",
+        "Q319141",
+        "Q11344",
+        "Q11348",
+        "Q186509",
+        "Q8366",
+        "Q175263",
+        "Q21198",
+        "Q413",
+        "Q2329",
+        "Q420",
+        "Q11023",
+        "Q12483",
+        "Q8078",
+        "Q246672",
+        "Q1936384",
+        "Q11661",
+        "Q8087",
+        "Q3968",
+        "Q12479",
+        "Q7754"
+      ],
+      "closure_hops": 0
+    },
+    "mathematics": {
+      "description": "Theorems, conjectures, equations, functions, constants, algorithms, data structures, formula symbol bindings, complexities (P3752-P3756), and external math authority crosswalks (DLMF, OEIS, ProofWiki, MathWorld, nLab, PlanetMath, EoM) plus defining formulas.",
+      "emit_formulas": true,
+      "include_all_properties": false,
+      "property_selectors": [
+        "P10743",
+        "P829",
+        "P6781",
+        "P2812",
+        "P4215",
+        "P7726",
+        "P7554",
+        "P2159",
+        "P3752",
+        "P3753",
+        "P3754",
+        "P3755",
+        "P3756"
+      ],
+      "class_selectors": [
+        "Q65943",
+        "Q319141",
+        "Q11344",
+        "Q11348",
+        "Q186509",
+        "Q8366",
+        "Q175263"
+      ],
+      "seed_ids": [
+        "Q187235",
+        "Q205966",
+        "Q167",
+        "Q82435",
+        "Q273023",
+        "Q11518",
+        "Q35875",
+        "Q8548",
+        "Q395"
+      ],
+      "closure_hops": 1
+    },
+    "formulas": {
+      "description": "All Wikidata items carrying a defining formula (P2534) across mathematics, physics, chemistry, and engineering.",
+      "emit_formulas": true,
+      "include_all_properties": false,
+      "property_selectors": [
+        "P2534"
+      ],
+      "class_selectors": [],
+      "seed_ids": [],
+      "closure_hops": 1
+    },
+    "physics": {
+      "description": "Physical laws, constants, quantities, units, particles, and defining equations (P2534/P7235/P9758).",
+      "emit_formulas": true,
+      "include_all_properties": false,
+      "property_selectors": [
+        "P2534",
+        "P7235",
+        "P1645"
+      ],
+      "class_selectors": [
+        "Q214070",
+        "Q173227",
+        "Q107715",
+        "Q47574",
+        "Q43116"
+      ],
+      "seed_ids": [
+        "Q413",
+        "Q35875",
+        "Q2111"
+      ],
+      "closure_hops": 1
+    },
+    "computer-science": {
+      "description": "Algorithms, data structures, complexity classes, programming paradigms, protocols, and formal languages.",
+      "emit_formulas": true,
+      "include_all_properties": false,
+      "property_selectors": [
+        "P2159",
+        "P3752",
+        "P3753",
+        "P3754",
+        "P3755",
+        "P3756"
+      ],
+      "class_selectors": [
+        "Q8366",
+        "Q175263",
+        "Q908207",
+        "Q9143",
+        "Q132364"
+      ],
+      "seed_ids": [
+        "Q21198",
+        "Q8548"
+      ],
+      "closure_hops": 1
+    }
+  }
+}

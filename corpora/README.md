@@ -162,3 +162,42 @@ The last command uses the second edition's verified file inventory, import repor
 Use the same slot order for extraction and ranking. The candidate key omits exactly one ordered child and retains the width and run vector. A key is a local grouping aid, never a stored entity or a new attestation. The reader rechecks every selected body against ordered native constituents, including all run lengths. Each group needs at least two different replacements. Groups can intersect, so their occurrence counts cannot be added. Whitespace alone can vary. For a single candidate use `inspect_body_shape.sql` as a separate check. The highest shared record check expects embedded claim triples and reports the wrapper's direct rows separately from the projected series and the enclosed claims.
 
 For live API graph tests, set `LAPLACE_TEST_CONNINFO` and supply `LAPLACE_NOVEMBER_READING` and `LAPLACE_DECEMBER_READING` from `verify_riemann.py` for the selected release. These are also the two inputs of `verify-graph-walk.mjs`.
+
+## Core mathematical, formal-proof, and algorithm corpora
+
+The core mathematical estate decomposes symbols, notation crosswalks, ontologies, formulas, integer sequences, formal proofs, and polyglot algorithms losslessly into the shared 4-table substrate (zero blob storage):
+
+| Engine source | Fetch name | Format / contents |
+| :--- | :--- | :--- |
+| `openmath` | `OpenMath` | OpenMath 2 Content Dictionaries (`*.ocd`, `symbols.tsv`, `properties.tsv`) — canonical symbol definitions, CMP/FMP properties, and roles |
+| `unicode-math` | `Unicode-Math` | Unicode TR #25 (`MathClassEx.txt`, `unicode-math-table.tex`, `tex_aliases.tsv`) — math classes and Unicode ↔ LaTeX symbol crosswalks |
+| `latex-math` | `LaTeX-Math` | Curated Laplace notation map (`notation.tsv`) binding LaTeX commands to OpenMath URIs and exact rational operations |
+| `wikidata-catalog` | `Wikidata-Catalog` | All Wikidata properties (`P...`) and core mathematical/scientific ontology root classes |
+| `wikidata-math` | `Wikidata-Math` | Curated Mathematics & Formula cartridge (`P2534` defining formulas, `P2159`/`P3752..P3756` complexity, author/discoverer `P61`/`P138`, DLMF/OEIS/ProofWiki/MathWorld/nLab/PlanetMath/EoM crosswalks) |
+| `metamath` | `Metamath` | `set.mm` formal proof database (`$a` axioms, `$p` theorems, `$e`/`$f` hypotheses, proof steps, author/date attributions) |
+| `oeis` | `OEIS` | Online Encyclopedia of Integer Sequences (`stripped.gz`, `names.gz`) — exact sequence terms, names, and cross-references |
+| `mathlib4` | `Mathlib4` | Lean 4 `mathlib4` formal library decomposed via the `lean_laplace` Tree-sitter grammar |
+| `the-algorithms` | `The-Algorithms` | Polyglot algorithm reference implementations (C, C++, Python, Rust, Go, Java, TypeScript) decomposed via native Tree-sitter grammars |
+
+### ID-addressable Wikidata cartridges
+
+`corpora/wikidata_cartridge.py` and `corpora/wikidata_cartridges.json` extract topic cartridges (`catalog`, `mathematics`, `formulas`, `physics`, `computer-science`) or arbitrary `Q...` / `P...` identifiers from either a local `latest-all.json.bz2` dump (`--dump`) or the Wikidata API (`--online`):
+
+```powershell
+python corpora/wikidata_cartridge.py --cartridge mathematics --out "$env:LAPLACE_DATA/wikidata-math" --online
+python corpora/wikidata_cartridge.py --ids Q187235,Q205966,Q167 --out "$env:LAPLACE_DATA/wikidata-cartridges/custom" --online
+laplace ingest --one wikidata-catalog
+laplace ingest --one wikidata-math
+```
+
+The same cartridge list and custom Q/P ID extractor are exposed in the Admin Ingest UI (`/v1/admin/ingest/wikidata/cartridges` and `/v1/admin/ingest/wikidata/extract`).
+
+### Math perfcache (`tier0.math`)
+
+`laplace math-cache` compiles a deterministic binary ROM (`LPPC0001`, mmap'd via `LAPLACE_MATH_CACHE`, defaulting beside `tier0.bin` as `tier0.math`) covering mathematical constants, Unicode TR #25 classes, Unicode math symbols, LaTeX commands/aliases, OpenMath symbols, and bidirectional crosswalks with zero database trips:
+
+```powershell
+laplace math-cache --build
+laplace math-cache --verify
+laplace math-cache --lookup '\zeta'
+```
