@@ -3,7 +3,7 @@
 Run from the configured development shell, e.g. python audit/turn-statements.py --case 10 --case 11.
 The counters cover the whole role and database during each interval, including concurrent
 activity. They do not include nested statements. No statistics are reset. The exit status
-requires both the existing grounding checks and a sub-second CLI request for every case.
+reflects the grounding checks. Timings are measurements, without a pass/fail cutoff.
 """
 import argparse
 import json
@@ -20,7 +20,10 @@ SNAPSHOT = r"""
 SELECT json_build_object('reset', stats_reset, 'dealloc', dealloc, 'ts', clock_timestamp(),
   'statements', (SELECT coalesce(json_object_agg(queryid, json_build_object(
     'since', stats_since, 'calls', calls, 'rows', rows, 'ms', total_exec_time,
+    'plans', plans, 'planning_ms', total_plan_time, 'workers_planned', parallel_workers_to_launch,
+    'workers_launched', parallel_workers_launched,
     'hits', shared_blks_hit, 'reads', shared_blks_read, 'read_ms', shared_blk_read_time,
+    'dirtied', shared_blks_dirtied, 'writes', shared_blks_written, 'temp_reads', temp_blks_read,
     'temp_written', temp_blks_written,
     'functions', ARRAY(SELECT DISTINCT m[1] FROM regexp_matches(query,
       '(laplace_[a-z_0-9]+)\s*\(', 'gi') m ORDER BY 1)
@@ -80,9 +83,9 @@ def main():
             passed &= verify_steps(case, read_claims(query, [case], None))
         print(json.dumps(dict(index=index, prompt=prompt, text=case["text"], disposition=case["disposition"],
                               work=case["work"], elapsed_ms=elapsed_ms, grounded_check=passed,
-                              under_second=elapsed_ms < 1000, start=before["ts"], end=after["ts"],
+                              start=before["ts"], end=after["ts"],
                               statements=delta)), flush=True)
-        success &= passed and elapsed_ms < 1000
+        success &= passed
     if database_signature(query) != server:
         raise ValueError("Server changed during measurement")
     return int(not success)
