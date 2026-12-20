@@ -25,12 +25,14 @@ if (-not $ExtensionOnly) {
     $definitions = Join-Path $engine 'recipes/formats/grammars'
     $includeExternal = $Step -eq 'install'
     if ($includeExternal) {
-        & pwsh -NoProfile -File "$PSScriptRoot/grammars.ps1" status -Directory $env:LAPLACE_GRAMMAR_SRC -EngineRoot $engine
-        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        & "$PSScriptRoot/grammars.ps1" status -Directory $env:LAPLACE_GRAMMAR_SRC -EngineRoot $engine
+        if (-not $?) { throw 'External grammar verification failed' }
     }
     if (Test-Path -LiteralPath $definitions) {
-        & pwsh -NoProfile -File "$PSScriptRoot/installation/build-grammars.ps1" -Source $definitions -Output $env:LAPLACE_GRAMMARS -IncludeExternal:$includeExternal
-        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        # Use the compiler environment already loaded above. A cached grammar
+        # can return without invoking a native process, leaving LASTEXITCODE stale.
+        & "$PSScriptRoot/installation/build-grammars.ps1" -Source $definitions -Output $env:LAPLACE_GRAMMARS -IncludeExternal:$includeExternal
+        if (-not $?) { throw 'Grammar build failed' }
     } elseif ($includeExternal) { throw "Missing Engine grammar definitions: $definitions" }
 }
 
