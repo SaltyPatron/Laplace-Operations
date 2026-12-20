@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REPOS = ("Laplace-postgres", "Laplace-Native", "Laplace-Engine", "Laplace-MCP",
          "Laplace", "Laplace-UCI", "Laplace-Operations")
 SKIP = re.compile(r"(^|/)(?:\.git[^/]*|tests?|fixtures?|examples?|benchmarks?|dist|build|target|vendor|external|third[_-]?party|node_modules|obj|bin|secrets?|archive|audit|agents|generated)(/|$)|\.Tests/", re.I)
-FILES = re.compile(r"\.(?:[ch]|[ch]pp|cc|cs|def|sql(?:\.in)?|ts[x]?|[cm]?js|firmware|py|ps1|psm1)$", re.I)
+FILES = re.compile(r"\.(?:[ch]|[ch]pp|cc|cs|def|sql(?:\.in)?|ts[x]?|[cm]?js|firmware|py|ps1|psm1|sh|bash)$", re.I)
 BOUND = r"(?:fan(?:out)?|walkfan|k|top[_-]?k|hops?|breadth|depth|nodes|limit|lim|off(?:set)?|cap(?:acity)?|keep|rounds?|max(?:imum)?|min(?:imum)?|budget|beam|threshold|rows|take|sample|width|radius|nearest)"
 CONTROL = re.compile(r"\b\w*?(?:(?:max|min|top)_\w+|(?:\w+_)?"+BOUND+r")\b", re.I)
 RULES = {
@@ -52,14 +52,15 @@ REGRESSIONS = {
     "Laplace-postgres/src/frontier_gin_salience.c": r"part_high_df|part_est_df|pred_pages|\bexp_co\b|tot_cp\s*<=\s*256",
     "Laplace-postgres/src/frontier_gin_claims.c": r"pred_pages\s*\*\s*\(int64\)\(nfirst",
     "Laplace-postgres/src/frontier_gin_counts.c": r"predictNumber|count\s*\+=\s*32\b|\bexp_co\b",
-    "Laplace-Engine/src/forward/program_couple.c": r"\bkeep\s*\+\s*1\s*:\s*keep\b",
-    "Laplace-Engine/src/forward/program.c": r"\b(?:bmul|global_hub_h|hub_fan)\b|lnp\s*<=\s*8\b|reader_text\(st->rd,\s*&realize_id,\s*[1-9]|work\.db_probes\s*\+\s*3\s*<|preset\s*>\s*LP_ENVELOPE_FAST|can_spend_probes\(st,\s*(?:fw\.steps\s*\+|[234]\b)|tied\s*\[\s*192\s*\]|nt\s*<\s*192\b|st->df\[i\]\s*>\s*fw\.fan|1000\s*\+\s*i\)",
-    "Laplace-Engine/src/forward/program_internal.h": r"\bLP_SPEC_MAX_NODES\b|\bCELL_HEADS\b|\blong\s+df(?:_exact)?\[|spans\[MAXOCC\]",
-    "Laplace-Engine/src/forward/program_steer.c": r"reader_parts\([^;]*,\s*(?:16|64)\s*\)|prompt_len\s*>=\s*1024|pcp\[512\]|vl\s*>\s*64\b",
+    "Laplace-Engine/src/forward/program_couple.c": r"\belect_horizon\b|role_w\s*>=\s*mean_fw_role|\bkeep\s*\+\s*1\s*:\s*keep\b",
+    "Laplace-Engine/src/forward/program.c": r"\b(?:elect_horizon|any_high_info|bmul|global_hub_h|hub_fan)\b|lnp\s*<=\s*8\b|reader_text\(st->rd,\s*&realize_id,\s*[1-9]|work\.db_probes\s*\+\s*3\s*<|preset\s*>\s*LP_ENVELOPE_FAST|can_spend_probes\(st,\s*(?:fw\.steps\s*\+|[234]\b)|tied\s*\[\s*192\s*\]|nt\s*<\s*192\b|st->df\[i\]\s*>\s*fw\.fan|1000\s*\+\s*i\)",
+    "Laplace-Engine/src/forward/program_internal.h": r"\blp_fan_info_horizon\b|\bLP_SPEC_MAX_NODES\b|\bCELL_HEADS\b|\blong\s+df(?:_exact)?\[|spans\[MAXOCC\]",
+    "Laplace-Engine/src/forward/program_steer.c": r"\bELECT_HORIZON\b|ELECT->fan|reader_parts\([^;]*,\s*(?:16|64)\s*\)|prompt_len\s*>=\s*1024|pcp\[512\]|vl\s*>\s*64\b",
     "Laplace-Engine/src/forward/program_layer.c": r"\bLP_SPEC_MAX_NODES\b|\bWraw\b|ctx_hub\[[^]]+\]\s*\?\s*st->fw->fan\s*\+\s*1",
     "Laplace-Engine/src/forward/program_activity.c": r"activity_depth|->fw->fan|fw->hops\s*<",
+    "Laplace-Engine/src/forward/program_walk.c": r"\bctx_hub\b",
     "Laplace-Engine/src/forward/program_orient.c": r"rounds\+\+\s*<\s*fw->hops",
-    "Laplace-Engine/src/forward/program_resolve.c": r"claims_each\([^;]*CLAIM_FIRST,\s*fw->fan|(?:row->df|frequencies\[alt\])\s*>\s*LONG_MAX|k\s*<\s*MAXOCC\s*&&\s*!lp_id_eq\(&span",
+    "Laplace-Engine/src/forward/program_resolve.c": r"content_fan|st->df\[i\]\s*>\s*st->fw->fan|claims_each\([^;]*CLAIM_FIRST,\s*fw->fan|(?:row->df|frequencies\[alt\])\s*>\s*LONG_MAX|k\s*<\s*MAXOCC\s*&&\s*!lp_id_eq\(&span",
     "Laplace-Engine/src/forward/program_session.c": r"nwatch\s*>\s*MAXOCC|cli_env\.max_wall_us\s*=\s*\d+",
     "Laplace-Engine/src/forward/engine_abi.c": r"\benv\.max_wall_us\s*=\s*\d+",
     "Laplace-Engine/src/forward/pull.c": r"position\s*:\s*1\s*<<\s*30|parts\[64\]|any\s*<\s*8\b|nto\s*=\s*argc[^;]+\?[^;]+:\s*64\b|s->n\s*<\s*16\b",
@@ -74,6 +75,12 @@ C_TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'
 def spi_calls(code):
     # Ignore commas and parentheses inside strings, nested calls and C comments.
     masked = C_TOKEN.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), code)
+    # The final argument to SPI_execute_plan_extended is an options
+    # pointer. Check the actual tuple limit too, including later writes.
+    # Indirect aliases and computed values still need manual review.
+    for found in re.finditer(r'(?:\.|->)\s*tcount\s*=(?!=)\s*([^,;}]+)', masked):
+        count = " ".join(found[1].split())
+        yield code.count("\n", 0, found.start()) + 1, "spi-tcount", "options.tcount "+count
     for found in SPI.finditer(masked):
         depth, start = 1, found.end()
         for i in range(start, len(masked)):

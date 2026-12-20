@@ -15,7 +15,7 @@ SELECT a.*, p.oid::regprocedure AS signature,l.lanname,
       ELSE 'eligible' END AS read_policy,
  COALESCE(obj_description(p.oid,'pg_proc'),'') AS documentation,
  CASE WHEN l.lanname<>'c' THEN (SELECT string_agg(s[1],' | ') FROM regexp_matches(p.prosrc,
-       '(\m(?:LIMIT|FETCH\s+(?:NEXT|FIRST))\s+[^;\r\n ]+)', 'gi') AS s) END AS sql_bounds
+       '(\m(?:LIMIT|FETCH\s+(?:NEXT|FIRST))\s+[^;\r\n]+)', 'gi') AS s) END AS sql_bounds
 FROM ops.api() a JOIN pg_proc p ON pg_get_function_arguments(p.oid)=a.args
 JOIN pg_namespace n ON n.oid=p.pronamespace AND a.name=CASE WHEN n.nspname='public' THEN p.proname::text ELSE n.nspname||'.'||p.proname END
 JOIN pg_language l ON l.oid=p.prolang ORDER BY a.name,a.args;
