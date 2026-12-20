@@ -33,8 +33,8 @@ RULES = {
     # reservations. Neither the declaration nor a schedule width alone can
     # establish whether the consumer loses evidence.
     "named-bound": r"(?-i:(?:<=?|>=?|==|!=)\s*(?:\([^)]*\)\s*)?[A-Z][A-Z0-9_]*_[A-Z0-9_]+\b)",
-    "preset-gate": r"\b(?:preset\s*[<>=!]+\s*LP_ENVELOPE_|db_probes\s*\+\s*\d+\s*[<>=])",
-    "probe-reservation": r"\b(?:can_spend_probes|require_probes)\s*\([^,]+,(?!\s*1\s*\))\s*[^)]*\)",
+    "preset-gate": r"\b(?:preset\s*(?:<=?|>=?|==|!=)\s*LP_ENVELOPE_[A-Z_]+|db_probes\s*\+\s*\d+\s*[<>=])",
+    "probe-reservation": r"\b(?:can_spend_probes|require_probes)\s*\((?!\s*State\s*\*)[^,]+,(?!\s*(?:1|need)\s*\))\s*[^)]*\)",
     "fixed-storage": r"\b\w+\s*\[\s*(?:[1-9]\d+|[A-Z_]{3,})\s*\]\s*(?:[,;=]|\[)",
     "budget": r"\b(?:\w+_)?(?:budget|cutoff|threshold|beam|top_?k|walkfan|fanout|fan|hops?|max_\w+|min_\w+|limit|cap|depth|keep|breadth)\b",
     "time": r"\b(?:timeout\w*|deadline\w*|elapsed\w*|statement_timeout|time_limit|movetime\w*)\b",
