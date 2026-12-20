@@ -19,36 +19,50 @@ from role_evidence import (CASES, JAPANESE, VARIANTS, binding_claims, desktop, r
                            read_turn, run, sha256, turn_context, verify_steps)
 
 
-def disambiguate(query, recipes, witness, candidates):
-    """A label can name several releases with different file grammars."""
-    if not re.fullmatch("[0-9a-f]{32}", witness):
+def disambiguate(query, recipes, ambiguous):
+    """Shared display names require file evidence from every occurrence."""
+    if not ambiguous:
+        return {}
+    if not all(re.fullmatch("[0-9a-f]{32}", w) for w in ambiguous):
         raise ValueError("Invalid witness identifier")
-    names = query(f"""
-        WITH files AS (
-          SELECT laplace_parts(p.path) AS members
-            FROM physicality w JOIN physicality p ON p.entity=(laplace_parts(w.path))[2]
-           WHERE w.entity='{witness}'::blake3),
-        metadata AS (
-          SELECT (laplace_parts(f.path))[1] AS id FROM files,
-          LATERAL unnest(ARRAY[members[1],members[cardinality(members)]]) ref
-          JOIN physicality f ON f.entity=ref),
-        fields AS (
-          SELECT laplace_parts(p.path) AS ids FROM metadata JOIN physicality p ON p.entity=id),
-        items AS (
-          SELECT ids[2] AS item FROM fields
-          UNION SELECT (laplace_parts(p.path))[2] FROM fields JOIN physicality p ON p.entity=ids[1])
-        SELECT json_agg(DISTINCT laplace_text((laplace_parts(t.path))[2]))
-        FROM items JOIN physicality t ON t.entity=item
-        WHERE (laplace_parts(t.path))[1]=laplace_id('filename')""")
-    if not names:
-        raise ValueError(f"Missing file evidence for {witness}")
-    matches = []
-    for name in candidates:
-        patterns = [pat for path in (recipes / name).glob("*.recipe")
-                    for pat in re.findall(r"^match (\S+)$", path.read_text(encoding="utf8"), re.M)]
-        if all(any(fnmatchcase(f, pattern) for pattern in patterns) for f in names):
-            matches.append(name)
-    return matches
+    witnesses = ",".join(f"'{w}'::blake3" for w in ambiguous)
+    rows = query(f"""
+        WITH roots AS MATERIALIZED (
+          SELECT w.entity AS witness, (laplace_parts(w.path))[2] AS tree
+            FROM physicality w WHERE w.entity IN ({witnesses})),
+        refs AS MATERIALIZED (
+          SELECT r.witness, m.ref, m.ordinal
+            FROM roots r JOIN physicality p ON p.entity=r.tree
+            CROSS JOIN LATERAL unnest(
+              CASE WHEN laplace_mask256_has_value(p.mask,'kind','file')
+                   THEN ARRAY[r.tree] ELSE laplace_parts(p.path) END
+            ) WITH ORDINALITY m(ref,ordinal)),
+        batches AS (
+          SELECT array_agg(DISTINCT ref) AS ids FROM refs
+          GROUP BY get_byte(blake3_send(ref),0)),
+        metadata AS MATERIALIZED (
+          SELECT f.entity, f.filename FROM batches b
+          CROSS JOIN LATERAL laplace_file_metadata(b.ids) f)
+        SELECT coalesce(json_agg(json_build_array(witness::text,names)), '[]')
+          FROM (SELECT r.witness, json_agg(m.filename ORDER BY r.ordinal) AS names
+                  FROM refs r LEFT JOIN metadata m ON m.entity=r.ref
+                  GROUP BY r.witness) s""")
+    names_by_id = dict(rows)
+    patterns = {}
+    result = {}
+    for witness, candidates in ambiguous.items():
+        names = names_by_id.get(witness)
+        if not names or not all(names):
+            raise ValueError(f"Missing file evidence for {witness}")
+        matches = []
+        for name in candidates:
+            if name not in patterns:
+                patterns[name] = [pat for path in (recipes / name).glob("*.recipe")
+                                  for pat in re.findall(r"^match (\S+)$", path.read_text(encoding="utf8"), re.M)]
+            if all(any(fnmatchcase(f, pat) for pat in patterns[name]) for f in names):
+                matches.append(name)
+        result[witness] = matches
+    return result
 
 
 def registry(query, recipes):
@@ -64,13 +78,13 @@ def registry(query, recipes):
             labels.setdefault(label, []).append(source)
     rows = query("""SELECT coalesce(json_agg(json_build_array(name,witness::text,lineage::text)
                    ORDER BY witness), '[]') FROM laplace_witnesses_named()""")
+    resolved = disambiguate(query, recipes, {w: labels[name] for name, w, _ in rows
+                                             if len(labels.get(name, [])) > 1})
     result = {}
     for name, witness, lineage in rows:
         if name not in labels:
             continue
-        candidates = labels[name]
-        if len(candidates) != 1:
-            candidates = disambiguate(query, recipes, witness, candidates)
+        candidates = resolved.get(witness, labels[name])
         if len(candidates) != 1 or witness in result:
             raise ValueError(f"Ambiguous source mapping for {name}")
         result[witness] = dict(source=candidates[0], lineage=lineage or witness)
