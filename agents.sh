@@ -51,8 +51,13 @@ agent_move_storage() {
   fi
 }
 
-# Engine snapshots the prepared code grammars before adding its own recipe
-# grammars. Give a new runner private copies, never a link to the shared tree.
+# Engine and MCP snapshot prepared code grammars alongside their own recipe
+# grammars. Give each runner private copies, never a link to the shared tree.
+agent_grammar_inputs() {
+  case "$1" in
+    Laplace-Engine|Laplace-MCP) agent_prepare_grammars "$2" "$3/grammars" ;;
+  esac
+}
 agent_prepare_grammars() (
   set -eu
   local source=$1 target=$2 stage prefix
@@ -105,9 +110,7 @@ agent(){ repo=$1; part "$repo"
   fi
   # the directories: the agent's, the shared group's, group-writable, so the operator reads its logs and builds
   install -d -o "$user" -g "$group" -m 2775 "$agent_home" "$d" "$r" "$LAPLACE_WORK/agents" "$LAPLACE_BUILD/agents" "$agent_work" "$agent_build"
-  if [[ $repo == Laplace-Engine ]]; then
-    agent_prepare_grammars "$LAPLACE_GRAMMARS" "$agent_build/grammars"
-  fi
+  agent_grammar_inputs "$repo" "$LAPLACE_GRAMMARS" "$agent_build"
   # the environment every job on this runner gets (the runner reads .env at its root): its own builds and work, the
   # machine's dependencies and data; its checkouts are the workspace, which the workflow names as LAPLACE_SRC.
   # Not the database: that is laplace.env's alone, so a job reads the one name every operator reads
