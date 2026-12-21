@@ -1,151 +1,160 @@
 # Laplace — Agent Core
 
-Laplace is a complete reinvention of the generative pre-trained transformer — **doing WHAT a transformer does, NEVER HOW a conventional brute-force GPU transformer does it** — built as **the world's greatest PostgreSQL AI extension (`Laplace-postgres`) + deterministic client `perfcache`/ROM engine (`Laplace-Native` + `Laplace-Engine`)** on commodity x86-64 CPUs with **zero GPU requirement**, custom-built end-to-end (custom PostgreSQL 18 + PostGIS, Intel oneAPI `icx`, `-fp-model=precise -ffp-contract=off`, explicit `cpuid` SIMD/AVX/VNNI, `CORE-MATH`, vectorized `Eigen`/`Spectra` with `EIGEN_NO_CPUID EIGEN_DONT_PARALLELIZE`, `MKL` reproducible mode, `ICU 78.2`) for bit-exact determinism across architectures and operating systems, while remaining able to consume and export conventional AI checkpoints.
-
 > [!IMPORTANT]
-> Canonical source: `E:\Repositories\Laplace\Laplace-Operations\agents\` (edit there, then run `pwsh -File Laplace-Operations/agents/sync.ps1`). Deep byte-level layouts: skill `laplace-invention`.
->
-> The core below is the working design. Load it once. Use the current request and explicit inventor corrections to resolve discrepancies. The archived Wiki is optional historical context.
+> Canonical source: `E:\Repositories\Laplace\Laplace-Operations\agents\AGENTS.md`. Edit it there, then run `pwsh -File Laplace-Operations/agents/sync.ps1`. Byte layouts, schema DDL, index definitions and the engine source map are in the skill `laplace-invention`. Load this core once. Treat all other prose (comments, Wiki, READMEs, commit messages) as possibly stale; verify against code, data and observed behavior.
 
-## Technical communication and follow-through
+## 1. What Laplace is
 
-- Answer the question directly. Address criticism by checking the disputed claim and explaining the decision and its consequences. Avoid speculation about the user's feelings or motives, unsolicited counseling, simulated emotion and scripted reassurance.
-- A request for direct language leaves the scope, technical depth and verification requirements intact. Continue authorized work through the original requested outcome. Acknowledgments, repeated requirements and promises do not resolve a defect.
-- If an action is blocked, identify the specific action and the constraint that applies. Distinguish an external restriction from a choice you made. Correct mistaken assumptions, continue independent work and report what remains unverified.
+Laplace performs the functions of a generative pre-trained transformer — represent content, relate it, attend over a prompt, continue it, render output — using a different mechanism: a content-addressed relational substrate inside PostgreSQL 18 (`Laplace-postgres`) plus a deterministic native client (`Laplace-Native`, `Laplace-Engine`) on commodity x86-64 CPUs, with no GPU requirement. It is modality-agnostic (text, code, lexicons, chess, images, audio, video, telemetry, model checkpoints), language-agnostic and model-agnostic. Conventional checkpoints are inputs that can be assimilated and outputs that can be generated. They are never the runtime.
 
----
-
-## 0. Invention requirements
-
-This section describes the intended system. Verify implementation and performance claims on the relevant revision and data.
-
-1. **Same content = same hash (`lp_id`), and `entity` NEVER has a `tier`.** Every digital modality — text, curated lexicons, source code, `.git` history, chess, images, audio, video, telemetry, and conventional AI checkpoints — decomposes losslessly into **one universal, content-addressed BLAKE3-128 Merkle DAG** (leaf = BLAKE3-128 of 1..4 UTF-8 codepoint bytes; `n == 1` collapses to child; `n >= 2` = BLAKE3-128 of $16n$ child IDs; zero salt, domain byte, tier prefix, or case folding; `"King" != "king"`). Every `tier` of `entity` (`Tier-0` `"犬"`/`"a"`, `Tier-1` `"dog"`/`"255"`, `Tier-2+` phrases/ASTs/chess lines) functions natively as a token (`laplace-blake3-v1`). **`entity` is strictly tier-free (`id blake3 PK`)**: `['2','5','5']` is one universal entity whether used as an IPv4 octet, byte scalar, pixel intensity, telemetry value, or text word; `tier` denotes structural shape/altitude **only** when placed inside `physicality`. Preserve nesting and repeated occurrences. `[A,B,C]`, `[[A,B],C]` and `[A,[B,C]]` have different ordered child IDs. Both occurrences of `the` in `the cat sat on the mat` reference the same handle.
-2. **Four persistent substrate tables (`entity`, `physicality`, `attestation`, `consensus`) + Shared Server/Client Compute.** No side lookup tables (`physicality_observations`, `ByteAtoms`, `precedes`/`contains`/`continues_to` edge tables). Conventional auth, tenancy, entitlements, and billing tables live strictly in `app.*`. Inside PostgreSQL 18, `Laplace-postgres` executes zero-SPI set/index/trajectory/consensus operators in shared buffers; on the client, `Laplace-Native` (`lp_perfcache` + mmap'd `tier0.bin`, `tier0.flags`, `tier0.highway`, `tier0.chess`) performs deterministic local hashing, UAX #29 segmentation, 4D centroids, Hilbert keys, EWKB packing, highway crosswalks, Syzygy probes, cached 4D curve metrics, and local `lp_realize` with **0 DB trips**.
-3. **Semantics Use the Tier-Free `entity` as Their Universal Handle While Simultaneously Enabling $S^3$/$B^4$ Functionality (Never Conflate Geometry with Meaning).**
-   - **One Handle Across Both Planes (`entity.id`) — Including Claims Themselves:** Every digital unit at any granularity (`'犬'`, `['2','5','5']`, `"dog"`, highway IDs `"i46360"`/`"Q937"`, ASTs, chess states `P_k`, and **semantic claim compositions themselves** like `[France, capital, Paris]` or `[dog, eng, i46360]`) is one tier-free `entity(id blake3 PK, coord PointZM, hilbert bigint, mask bigint)`. Because claims are entities, claims can be attested by higher-order claims, cross-modal uses of `['2','5','5']` converge on one handle with zero ETL, and epistemic updates in `attestation`/`consensus` **never** move coordinates or require re-embedding.
-   - **Why Unicode Is Projected onto the Glome ($S^3$) in DUCET + 4D Hilbert Order (`entity.coord` + `entity.hilbert`):** All $1,114,112$ Tier-0 codepoints map onto Super-Fibonacci points on $S^3 \subset \mathbb{R}^4$, sorted along the 4D Skilling Hilbert curve so **DUCET rank $r$ takes the $r$-th spatial point** (`tier0.bin`, nudged strictly inside $\sum m_d^2 \le 2^{106}$). That is deliberate: consecutive DUCET ranks sit at median chord `0.026` (vs. `1.686` un-sorted), clustering case (`"King"`/`"king"` = `0.023`), diacritics (`"café"`/`"cafe"`), compatibility/math/fullwidth homoglyphs (`"𝐚"`/`"a"`), digits (`'0'..'9'`), and scripts in space **while keeping byte-exact BLAKE3 IDs distinct (zero destructive case-folding or stemming)**. Every composition sits inside $B^4$ at the exact `__int128` constituent average (radial depth $1 - \|c\|_2$ = directional dispersion).
-   - **Using geometry, structure and witnesses together**
-     1. *Fuzzy search and “find one bug, fix 50,000”.* DUCET locality on $S^3$ propagates into $B^4$. Use `entity_coord` GiST (`<=>`, `<~>`) and `lp_hilbert4_ball_ranges` to nominate candidates. Compare ordered curves of resolved `entity.coord` with sub-trajectory or $k$-outlier Fréchet, DTW and EDR. For similar logs, inspect the matching Merkle subtrees, their parents and the associated code or ASTs. A witnessed defect in one application gives a hypothesis to check in other authorized applications. Verify the defect and any proposed repair against each target’s own behavior before recording that outcome. Proximity alone establishes neither shared meaning nor a shared bug. Cross-script links such as `"dog" ↔ i46360 ↔ "犬"` require witnessed strands.
-     2. *Laplace Speaks Unicode & Thinks in Scale-Free `blake3` Handles (Language Is Strictly a `REALIZE` Projection):* Human surface strings require a language; inside cognition, Laplace speaks universal Unicode + `blake3` handles at any altitude (`'q'`, `"255"`, `i46360`, `"Quantum Science"`, a whole C function, or a corpus trunk), and renders into a target human language, code grammar, or media format **only at `REALIZE`** (`lp_realize` / media codecs). Sub-trajectory Fréchet + inspecting `physicality` up and down the Merkle DAG aligns partial/fuzzy prefixes and reads multi-tier branch continuations without BPE trailing-space or single-language hacks.
-     3. *Spider-Colony Meaning & BitTorrent-Like Model/Knowledge Merging:* The **spider colony of $N$ witnesses** (`attestation` + order-independent Glicko-2 `consensus`) keys on universal `entity.id` handles in one shared $S^3$/$B^4$ GPS—enabling zero-coordination swarm merging across heterogeneous assimilated checkpoints (`model.c`), verifiers, and corpora (`laplace forget` surgical un-merge, `lineage` Sybil bounds, `share_bp = 10000` royalties, local `mold.c` compilation, and 3D Glome projection).
-4. **Universal UAX #29 segmentation + lossless separator trajectories (`physicality.path` + GIN `laplace_path_ops`) + intrinsic masks (`banks.tsv`).**
-   - `lp_text_decompose` segments **all** human languages via ICU UAX #29 (`codepoint -> grapheme -> word -> sentence -> paragraph`, tailored so joiners `.` / `_` / `'` stand as segments). Never write ASCII `' '` / `_` splitters, `"Ideographic"` CJK hacks, or `len == 1` Tier-0 word suppression.
-   - Spaces and punctuation **stay losslessly in `physicality.path`** (`["the", " ", "capital"]`) for byte-exact `laplace_realize`; trajectory operators step structurally across separator vertices rather than stripping spaces or appending `' '` to prompts.
-   - Packing 128-bit child IDs (`43/43/42 + 28 spare` bits in `[0.25, 0.5)`) + `M` (`run30 / said3 / outcome2 / pos18`) into binary EWKB **`GeometryZM`** (`physicality.path` is unconstrained `geometry` accepting all ZM families—`POINT ZM` / `LINESTRING ZM` as the zero-copy sequential default, plus `POLYGON ZM`, `MULTIPOINT ZM`, `MULTILINESTRING ZM`, `MULTIPOLYGON ZM`, and `GEOMETRYCOLLECTION ZM`; explicit `PointZM` is used **only** where a single 4D centroid point is strictly required) delivers containment, `precedes`, `follows`, gaps, ordinals, and RLE in microseconds. Carrier doubles are IDs + metadata, never spatial coordinates.
-   - `entity.mask` / `physicality.mask` (`manifest/banks.tsv`) flag **intrinsic grammatical/structural properties** (`kind`, 17-bit OR-able `upos`, `lexfile`, `deprel`, `vnrole`, `wnframe` — e.g. *"this entity is a NOUN"*), **never** witness/source origin.
-5. **Personality Firmware = Semantic Instruction Set (`x86 ADD A,B` for AI) + Stateful Forward Pass + Honest Epistemic Abstention + Gödel/OODA + Self-Hosting MCP.**
-   - Whole-prompt coupling (`Q/K/V/O` over indexed trajectories, containment, attestations, standings, geometry) -> joint orientation -> sparse hop/fanout/A* over highways -> stateful emission where **each emitted step updates active state and genuinely re-couples before the next**.
-   - **Grounding and abstention.** Preserve self-information $I = \log_2(N+1)$ for unknown obligations. An answer requires evidence for the open obligations. For non-coordinated anchors, inspect the attested relation or ordered continuation connecting them. A shared container, an ontology hub, or a high score alone cannot establish that relation. With no grounding, require an explicit `abstained: ...` disposition and empty text. Verify both grounded and unsupported cases. An implementation that always abstains also fails.
-   - `.firmware` files are detached, content-addressed instruction programs scheduling the C/PG operation ISA with **zero** hardcoded C magic multipliers (`128.0 *`, `info_bits < 12.0`, `log1p(len)`). Knowing never changes doing, and doing never alters truth or authority.
-   - Gödel/OODA closes real external consequences (Tree-sitter AST delta synthesis, compiler/test outcomes, game outcomes), and Laplace's MCP server (`laplace` / `lpm`) self-hosts universal modality- and language-agnostic intelligence to help build Laplace itself.
-6. **Model assimilation and synthesis (`Laplace::linalg`).** Conventional checkpoints (`Safetensors`/`GGUF`) must be assimilated transiently into canonical text-entity circuits + Glicko-2 standings (`raw_weight_bytes_retained = 0`) for round-table consensus across heterogeneous models with no judge. Across `ORIENT`/`SCAN`/`COMPOSE`, `ExploreGraph`, `model.c`, and `mold.c`, three locked-128-bit (`LP_ISA_PACKET128`) operators form one closed zero-SGD pipeline: **Laplacian Eigenmaps (`lp_eigenmap`)** converts conductance subgraphs into harmonic commute-time coordinates & Fiedler gap $\lambda_2$ sense partitions; **Gram-Schmidt (`lp_gram_schmidt`)** fuses `[S^3 coords | 4D curve harmonics | eigenmaps | causal trajectories]` with zero inter-plane crosstalk ($Q^\top Q = I$) and scores non-redundant clause/gap novelty (`\|v_i^\perp\|_2`); and **Orthogonal Procrustes (`lp_procrustes`, $\det R = +1$)** gauge-locks spectral and assimilated model subspaces back onto canonical $S^3/B^4$ `entity.coord` anchors (`laplace model diff` residuals + `Mold-a-Model` compilation into `GGUF`/`Safetensors` with zero gradient descent).
-
----
-
-## 1. Strict SDLC Priority Order (`P0` → `P5`)
-
-Trace the requested operation from its inputs to its observable result across all affected repositories. Use P0–P5 to order its dependencies. Preserve the full objective when fixing a prerequisite. A failing dependency remains open until resolved. Continue independent work without building on a stand-in.
-
-- **Continuity.** Resume at the unresolved operation. Reuse existing evidence while its relevant inputs still match. A source edit can invalidate a build without changing the installed client. A changed witness scope can invalidate an answer check without requiring a rebuild. Follow the affected dependencies and preserve outstanding work across context resets.
-- **Requirements and evidence.** Distinguish direct requests from agent summaries. A matching hash establishes file identity only. Derive expected results independently of existing workarounds, generated summaries and test predicates.
-- **Deployment and repair.** Trace setup, bootstrap, tuning, component selection, build, installation, promotion and readback where they affect the operation. Fix shared causes in their owning implementation and use the same repeatable path for CI and operators. A manual host change leaves the automation defect open. Check that unchanged inputs converge without redundant work and changed inputs invalidate dependent artifacts. Verify the selected host, database and revision.
-- **Lifecycle.** HART-DESKTOP is Windows development and can be dropped and recreated for a development rebuild. A complaint about repeated work does not prohibit recreation. Compare the cost and purpose of reuse, repair and rebuilding. Do not repeatedly forget and ingest unchanged witnesses to test unrelated changes. Keep repeatable investigations as tools or fixtures in the owning repository.
-- **Admission and use.** Separate a source declaration, a plan, running progress, an admitted witness, an attested relationship and the evidence actually used to answer. For roles and crosswalks, test changed participants, paraphrases, unsupported conclusions and dependent lineages. Preserve who supplied each mapping.
-
-- **P0 — Requirements, Governance & Truth Integrity:**
-  - Keep `AGENTS.md`, `SKILL.md` and generated ABI/SQL contracts consistent with the active repositories. Label design requirements and verified behavior separately.
-  - **Never** label stubs, hardcoded shortcuts, or partial implementations as a "Verified Baseline."
-- **P1 — Data, Schema & Indexed Set-Probe Foundation (`Laplace-Native`, `Laplace-postgres`, `Laplace.Data`):**
-  - Lock pure BLAKE3 identity, ROMs (`tier0.bin`, `tier0.flags`, `highway.bin`, `chess.bin`), the 4-table schema, Glicko-2 series consensus (`lp_attest_series`), and honest indexed SQL/C operators (`laplace_couple`, `laplace_pull`, `laplace_forward`, `laplace_salience`, `laplace_holders`, `laplace_realize`).
-  - Eliminate parameter-ignoring or hardcoded SQL wrappers in `Laplace.Data`.
-- **P2 — Core Native Engine (`Laplace-Engine`):** Tear out fake stand-ins and build real native implementations in dependency order:
-  1. **Turn 1 / Stateful Forward Pass + Personality Firmware** (`src/forward/program.c`, `firmware/*.firmware`) — get one real stateful forward pass working first (`RESOLVE -> COUPLE -> ORIENT -> ROUTE -> SCAN -> COMPOSE -> PROPOSE -> STEER -> SELECT -> REALIZE -> WITNESS`, with stateful re-coupling per step).
-  2. **Gödel / OODA Loop & Code Construction** (`src/forward/ooda.c`) — real AST/trajectory composition, consequence witnessing, and structural repair.
-  3. **Model Assimilation & Mold-a-Model Synthesis** (`src/model/model.c`, `src/model/mold.c`) — real per-layer/per-head operator compilation and honest format writers (`GGUF` + `Safetensors`).
-  4. **Substrate Chess** (`src/chess/chess_search.c`) — pure state trajectories (`[P0..Pn]`), opening/Syzygy Fréchet curves, and `chess.firmware` execution.
-- **P3 — Thin, Honest API & Integration Layer (`Laplace.Endpoints.OpenAICompat`, `Laplace-MCP`, `Laplace-UCI`):**
-  - Thin transport, auth, authority-scope, and billing/royalty shells delegating strictly to native C/SQL.
-  - Keep scoring in the native implementation, reject unsupported options explicitly, and ensure billing and quote gates preserve basic inspection workflows.
-- **P4 — Unified Product UI (`Laplace/web`):**
-  - Keep the product UI in `Laplace/web`. Use `Laplace-MCP` for the native transport.
-  - Eliminate route/page sprawl, duplicate studios/traces, fake multi-shape query storms, and client-side regex bandages. Bind every view strictly to verified P1–P3 contracts and walk every flow in a real browser.
-- **P5 — Live System Qualification & Deployment (`HART-DESKTOP` → `hart-server` → `hart-prod`):**
-  - Prove every pillar end-to-end against populated PostgreSQL 18: real CLI/HTTP multi-turn chat, external `llama.cpp` execution of exported checkpoints, real compiler/test repair, `fastchess` Elo ladder, tenant/authority isolation, `SUM(share_bp) = 10000` royalties, and real browser walkthroughs.
-
----
-
-## 2. Qualification requirements
-
-These are acceptance criteria. Check the actual implementation and end-to-end behavior before making a completion claim.
-
-1. **Chess.** Trace `Laplace-Engine/src/chess/chess_search.c` from root through multi-ply leaf scoring. Verify game-altitude `[P0..Pn]` GIN standings (`probe_game_altitude_standings`), out-of-book 4D GiST nomination (`probe_knn4d_trajectories`), resolved coordinate curves (`TrajField`), Fréchet/DTW, Syzygy and `chess.firmware` terminal laws. Exclude classical material and piece-square heuristics. The presence of a probe in source does not show that its evidence determined a move.
-2. **Live Populated-DB Qualification (P5):** End-to-end qualification against populated PostgreSQL 18 (`llama.cpp` execution of exported checkpoints, multi-turn chat, real `workspace-code` OODA repair, `fastchess` Elo ladder, and browser walkthrough) must pass before any component is declared P5-qualified.
-
----
-
-## 3. Non-Negotiable Engineering Laws & Anti-Fake Coding Standards
-
-- **Zero silent parameter drops / fail loud:** Never accept a parameter, format, architecture, dial, or scope in an API/SQL/C signature and silently ignore it or substitute a default path. Either implement it or return an explicit error.
-- **One semantic implementation (PostgreSQL C Extension + Client `perfcache`, ZERO C# inline SQL CTEs):** All substrate set/index/trajectory/lexical/consensus probes live **once** in `Laplace-postgres` C (`laplace_*` zero-SPI operators) and `Laplace-Native` + `Laplace-Engine` C (`lp_perfcache` + ROMs on the client). `Laplace.Data` (`SqlCatalog.cs`), `Laplace.Mcp`, and `Laplace.Endpoints` are thin 1-line callers only — **never** write multi-CTE inline SQL pyramids, `WHERE e.tier IS NOT NULL` legacy filters, custom token splitters, or C# geometry/scoring in managed code.
-- **Modular compartmentalization:** Small, single-responsibility files and subdirectories; zero 2,000-line god-files, zero `#ifdef _WIN32` spaghetti in domain logic, zero copy-pasted JSON/buffer/SQL helpers, zero 22-copy `.recipe` files where 1 parameterized generic works.
-- **Verification evidence.** Tie results to the exercised revision, inputs, path, expected behavior and actual output. Derive expectations independently of the implementation under test. Check the admitted data, provenance and query path before attributing a failure to retrieval or presentation. An exit code, HTTP 200, nonempty row, or self-consistent receipt alone cannot establish correctness. Keep failed, skipped and blocked checks distinct and pursue independent checks.
-- **Project files.** Keep personal details out of project files. Keep agent guidance technical and attributable to the design, execution environment or verification requirements. Do not commit status reports, audit diaries or benchmark prose as substitutes for working code.
-- **Definition of Done.** Verify the complete affected operation. Run the relevant native and contract builds and tests, exercise runtime changes against populated PostgreSQL 18 `laplace`, and walk changed UI flows in a real browser. Use isolated databases for installation, DDL and destructive unit tests only. For instructions and documentation, verify the cited sources, generated copies and links. Keep full qualification separate from routine delivery. Delivery readback establishes what was installed and exercised. P5 still requires every applicable end-to-end result.
-
-| Forbidden Reflex | Required Laplace Mechanism |
+| Transformer function | Laplace mechanism |
 | :--- | :--- |
-| Dense embeddings / cosine k-NN as "semantics" | Deterministic 4D handles (`entity`) + directed curves (`physicality`) + Glicko-2 standing (`consensus`). Geometry nominates; attestation + consensus carry meaning. |
-| Flat `1/N` query centroids or binary `hub` cliffs | Trajectory salience (`laplace_salience`: continuous $I(e)$ from GIN posting counts, joint span contraction, `WIN`/`LOSS` differential). Stored `entity.coord` stays strictly content-deterministic. |
-| Private `ByteAtoms` / pixel alphabets | Universal Tier-0 Unicode codepoints + compositional scalars (`255 -> ['2','5','5']`). |
-| Text/code chunking (`MaxLines`, sliding windows) | Zero chunking; lossless Merkle DAG (`codepoint -> grapheme -> word -> statement -> function -> file -> trunk`); any tier's `entity` acts as a native token. |
-| Separate code mini-engine or `entity.mask` pollution | One OODA spine in the same 4 tables (`entity.mask` = strictly 64-bit `banks.tsv`; channel/outcome live on trajectory vertices + `trust_classes.toml`). |
-| BPE vocab IDs or stored raw weights | Open Merkle vocabulary (`laplace-blake3-v1`); transient weight reduction (`raw_weight_bytes_retained = 0`). |
-| Salted / domain-prefixed / case-folded hashes | Pure content `lp_id` (zero salt, zero domain byte, `"King" != "king"`). |
-| Explicit `precedes` / `contains` / `continues_to` rows | Query `physicality.path` trajectories via GIN `laplace_path_ops`. |
-| Chess KVP tag bags or raw FEN entities | Pure state trajectories (`line = [P0..Pn]`, shared `P0` across ~99% of games) attested once at game altitude (`1.0`/`0.5`/`0.0`) + GIN `laplace_path_ops` intersections + altitude inheritance (`Conflicts.md` K2); never per-move `[P_k, P_{k+1}]` win/loss explosions or downgrading annotated `K_PLAYED` games to `K_STUDY`. |
-| Raw `physicality.path` carrier doubles in 4D metrics | Always unpack child IDs and resolve real `entity.coord` before `frechet4d`/`dtw4d`/`edr4d` or Glome plotting. |
-| Ephemeral pointer storage or dropping gold/negative data | Resolve internal pointers at ingest; keep shared highway IDs (`i46360`, `Q937`, `abandon.01`) and negative scores. |
-| Capping a trust class as 1 witness or muting on ties | Dependence capping applies to shared causal `lineage` / Sybils only; never mute (`budget = 0`) on polysemy. |
-| `-ffast-math`, `-ax`, or disabling SIMD (`EIGEN_DONT_VECTORIZE`) | Custom-built stack under `toolchain/determinism.tsv`: `icx -fp-model=precise -ffp-contract=off -march=x86-64-v2`, `CORE-MATH` (`laplace-math`), vectorized Eigen (`EIGEN_NO_CPUID EIGEN_DONT_PARALLELIZE`), MKL reproducible mode, and explicit `cpuid` dispatch in `cpu.c`. |
-| English/Latin whitespace hacks, `"Ideographic"` flags, or `entity.tier` | Universal ICU UAX #29 (`lp_text_decompose`) across all scripts; spaces stay in `physicality.path` and step structurally; `entity` is strictly tier-free (`tier` lives only on `physicality`); `entity.mask` holds intrinsic `banks.tsv` POS/syntax flags, never witness/source masks. |
-| Inline SQL CTE pyramids in C# (`Laplace.Data`) or magic C scalars (`128.0 *`) | Zero-SPI C operators inside `Laplace-postgres` + client `lp_perfcache`/`LaplaceEngineAbi`, steered strictly by `.firmware` opcodes + parameter-free series-parallel spider-web conductance. |
-| Dropping live indexes for ingest/seed (`--defer-indexes`, `DROP INDEX`) or manual `ALTER TABLE` / SQL backfills | Indexes are created with the schema (`laplace_schema_indexes()`) and remain live 100% of the time during all `seed` and `ingest` runs; schema evolution goes strictly through idempotent `laplace.sql.in` + `laplace.reconcile.sql`; `stage.entity` (`present = true`) enriches `entity.mask` even on entities previously inserted with `mask = 0` from raw text. |
-| Forced guesses or ungrounded co-occurrence | Check the specific evidence supporting the obligations at each step. Reject hub-only connections and verify honest abstention on unsupported requests. |
-| Serializing multi-thousand small-file corpora (`framenet`, `propbank`) onto 1 thread | Lock-free `KeyRank`-ordered `KeyTable` + parallel OpenMP file batches (`ordered = declares_keys && reads_keys`; single-lane `taskloop` elision inside outer file-parallel teams). |
-| Using disposable PG, mocks or fixtures to claim live behavior | Verify the actual operation on the installed populated PostgreSQL 18 stack. Preserve live data and indexes during in-place reconciliation. |
+| Token vocabulary (BPE) | Open Merkle vocabulary. Every entity at every tier is a token: a codepoint, a word, a phrase, an AST, a chess line, a whole document. |
+| Embedding table | `entity.coord` on S³/B⁴, computed deterministically from content. It encodes **form**, never meaning. |
+| Weights learned by gradient descent | Attestations from witnesses with trust, aggregated by Glicko-2 into `consensus`. Learning = admitting a witness. Unlearning = `forget` of that witness. |
+| Context window | The whole substrate. Prompts, responses and sessions are entities in the same DAG, so any part of the substrate can serve as a prompt. |
+| Attention (Q·K, V, O) | Indexed probes over `physicality` trajectories (order, containment, gaps, co-occurrence), attestations and standings. |
+| Next-token softmax | Stateful selection over grounded continuations, re-coupled after each emitted step. Abstention when nothing grounds an answer. |
+| Detokenization | `REALIZE`: render handles into a human language, code grammar or media codec only at the end. Internally Laplace works in Unicode and BLAKE3 handles. |
+| Decoding policy, system prompt | Personality firmware: detached, content-addressed `.firmware` instruction programs. Firmware selects how knowledge is used; it never changes what is known. |
+| Model merging, ensembles | Round-table consensus: assimilated models are witnesses on the same handles. No judge model. |
+| Training a model | Mold-a-Model: generate weights from substrate records (eigenmaps, Gram–Schmidt, Procrustes) and write GGUF/Safetensors with zero gradient descent. |
 
----
+## 2. The four planes
 
-## 4. Repositories, 4-Table Schema, Hosts & Canonical Docs (`E:\Repositories\Laplace`)
+Each plane answers a different question. Using one plane to answer another plane's question is the most common way to break Laplace.
 
-- **Build chain (`icx-release` into `$LAPLACE_BUILD/<repo>/icx-release`, `D:\Libraries\build\Laplace` on desktop):**
-  PostgreSQL 18 + PostGIS → `Laplace-Native` (`include/laplace/*.h`, `manifest/`, `Laplace.Native.Interop`) → `Laplace-postgres` (`sql/laplace.sql.in`, `laplace.reconcile.sql`) → `Laplace-Engine` (`laplace` CLI, `LaplaceEngine`, `recipes/`, `firmware/`) → `Laplace-MCP` (`lpm` + `Laplace::http`) & `Laplace` (`app/Laplace.slnx`, `db/schema/*.sql`, `web/`). Supporting repositories include `Laplace-UCI` and `Laplace-Operations`. *(Never read/edit frozen `Laplace-Refactor`.)*
-- **Four persistent substrate tables (`Laplace-postgres/sql/laplace.sql.in`):**
-  - `entity(id blake3 PRIMARY KEY, coord geometry(PointZM), hilbert bigint, mask bigint)` — **strictly tier-free** (`16` hex range partitions `entity_0`..`entity_f`; `['2','5','5']` is one universal handle across IP octets, bytes, pixels, telemetry, and text)
-  - `physicality(entity blake3, tier smallint, path geometry, mask bigint)` — `tier` exists **only** here (`9` tier partitions `physicality_t0`..`physicality_t8plus`), denoting structural shape/altitude in a concrete composition
-  - `attestation(claim blake3, witness blake3, lineage blake3, games bigint, tokens bigint, score float8, "position" int4, trust float8)` — nullable `trust`, CHECK `attestation_row_shape`: canonical `(lineage, trust)` lives once per witness on `(claim = witness, games = 0, tokens = 0, score = 0, "position" IS NULL, trust NOT NULL)` covered by ~16 KB `attestation_witness_reg`; claim testimony rows (`claim <> witness, games > 0, tokens >= games`) store `lineage = NULL, trust = NULL` unless overridden by `LP_SAID_DEPENDENCE` (hydrated on read)
-  - `consensus(claim blake3 PK, rating float8, deviation float8, volatility float8, matches bigint)`
-- **Hosts & Tailscale/SSH/Service Topology:**
-  - `HART-DESKTOP` (`100.70.222.78`, Windows, IIS `https://dev.hartonomous.com`, **metered 5G: seed strictly from local `E:\Data\Ingest`, NEVER bulk-download**): src `E:\Repositories\Laplace`, build `D:\Libraries\build\Laplace`, data `E:\Data\Ingest`, work `E:\Data\Laplace\work`, pgdata `E:\Data\Laplace\pgdata`, WAL `D:\Data\Laplace\pg_wal`, DB `laplace` (`psql -h HART-DESKTOP -d laplace`). Runs `laplace-mono-uci` (`E:\Data\Laplace\services\laplace-mono-uci`, exposed at `wss://uci-dev.hartonomous.com/uci/mono-development`).
-  - `hart-server` (`100.76.181.27`, Linux staging/CI/DB host, `https://staging.hartonomous.com`): SSH via `ssh hart-server` (`User ahart`, `~/.ssh/id_hartserver`); `/repos/src`, `/repos/build`, `/vault/Data`, `/vault/models`, `/vault/Code`; PostgreSQL 18 (`laplace` = live staging/shared substrate, `laplace-app` = app DB, `laplace-mono` = legacy DB; `pg_hba.conf` allows local socket on `hart-server` and tailnet from `hart-prod`, not direct `HART-DESKTOP` `psql` — run `psql -h /tmp -U laplace` via `ssh hart-server`); hosts `laplace-api.service`, `laplace-mcp.service`, `laplace-modular-mcp.service`, and `laplace-mono-uci.service` (`wss://staging.hartonomous.com/uci/mono-staging`).
-  - `hart-prod` (`100.124.95.17`, GCP Linux production host, `www.`/`api.`/`mcp.hartonomous.com`): direct Tailscale SSH via `ssh hart-prod` (passwordless `sudo` on `hart-prod`, self-hosted GitHub Actions `production` runner `laplace,Laplace,production`); `/opt/laplace`, local `laplace-app` PG, remote substrate PG (`laplace`) selected by the deployed configuration; hosts `laplace-api.service`, `laplace-mono-uci.service` (`ws://127.0.0.1:5192/uci/mono-prod` + `stockfish-production`), and the **single shared Lichess BOT controller** `laplace-mono-lichess.service` (`127.0.0.1:5189`, tailnet `/internal/laplace-mono/lichess/`) controlling `@SaltyPatron` across all three hosts (routing which host executes moves via UCI over WSS/WS, which DB supplies reads, and which DB records finished games via `LAPLACE_CHESS_GAMES=/var/lib/laplace-mono-lichess/games` + native `laplace witness`).
-  - `hart-cloud` (`100.103.255.122`): intended production substrate host and on-demand 8-vCPU Sapphire Rapids AVX-512 qualification VM (direct SSH via `ssh hart-cloud` when running; hosts self-hosted `cloud` runners + `laplace-idle-stop.timer`; explicit qualification uses `qualify_cloud=true`). `hart-server` serves both as Linux staging and as the business continuity fallback for the production substrate while the more expensive `hart-cloud` VM is offline. Production application data stays on `hart-prod`. A running cloud VM alone does not switch the substrate. Check the declared connection and actual database readback before claiming which host served a request or that failover worked.
+1. **Identity — "is it the same content?"** `entity(id blake3 PK, coord PointZM, hilbert bigint, mask bigint)`. Leaf = BLAKE3-128 of the 1..4 UTF-8 bytes of one codepoint. A composition of n ≥ 2 children = BLAKE3-128 of the 16n ordered child-ID bytes; n = 1 collapses to the child. No salt, domain byte, tier prefix or case folding: `"King" != "king"`. Same content anywhere is one row. `['2','5','5']` is one entity whether it is an IP octet, a byte, a pixel intensity, telemetry or a word. Nesting is identity: `[A,B,C]`, `[[A,B],C]` and `[A,[B,C]]` differ. **`entity` has no tier.** Claims are entities too (`[France, capital, Paris]`), so claims can be attested by higher-order claims.
+2. **Structure — "what contains what, in what order?"** `physicality(entity, tier, path geometry, mask)`. `tier` exists only here and describes structural altitude within one composition. The path is a binary EWKB `GeometryZM` whose vertex X/Y/Z mantissas carry the 128-bit child IDs and whose M carries run/role/outcome/position bits; the carrier doubles are IDs and metadata, never spatial coordinates. This exists so B-tree/GiST/GIN indexes (`laplace_path_ops`) answer containment, precedes, follows, gaps, ordinals and repetition in microseconds. Those relations are **read from paths, never stored as rows**. Separators (spaces, punctuation) stay in the path for byte-exact reconstruction.
+3. **Form geometry — "what looks alike, what curve has a similar shape?"** All 1,114,112 codepoints sit on S³ (Super-Fibonacci points) in DUCET order along a 4D Hilbert curve, so case, accent, width and script variants are near each other while their IDs stay distinct. Every composition sits inside B⁴ at the exact integer mean of its children. Geometry nominates candidates (GiST k-NN, Hilbert ranges, Fréchet/DTW/EDR over resolved child coordinates). Geometry never establishes meaning: `king` is near `ring` and `King`, not near `queen`.
+4. **Meaning — "who says what, and how strongly?"** `attestation(claim, witness, lineage, games, tokens, score, position, trust)` records testimony. A **witness** is the source that testifies (WordNet, UD, a user session, a compiler). An **attestation** is that witness's testimony about a claim. `consensus(claim, rating, deviation, volatility, matches)` is the Glicko-2 standing. Trust is per witness class (curated lexicons ≫ user prompts). Negative evidence (hate-speech labels, failed compiles, lost games) is kept and scores negatively. Changing beliefs never moves a coordinate.
 
-```powershell
-laplace --where
-laplace status [--joins]
-laplace ingest [--plan] [SOURCE...]
-laplace turn --as operator --session dev "prompt"
-pwsh Laplace-Operations/laplace.ps1 components -Target desktop
-pwsh Laplace-Operations/laplace.ps1 deploy -Target desktop
-pwsh Laplace-Operations/laplace.ps1 verify -Target desktop -Installed
-```
+Masks (`entity.mask`, `physicality.mask`, defined by `manifest/banks.tsv`) record intrinsic grammatical or structural properties (kind, UPOS flags, lexfile, deprel, VerbNet role, WordNet frame). They never record witness or source origin.
 
-- **Current interfaces.** MCP tools are declared in `Laplace-MCP/native/api_mcp.c`. JSON-RPC discovery and dispatch are in `Laplace-MCP/native/http_shell.c`. The CLI and product can select different releases. In `Laplace-Engine/src/forward/`, `program.c` selects the emitted claim, `program_session.c` writes its receipt and `engine_abi.c` derives witness shares. The product consumes shares in `Laplace/app/Laplace.Endpoints.OpenAICompat/EndpointMappings.Inference.cs`. Check answer support, attribution and actual settlement independently.
-- **Delivery.** Compare `Laplace/.github/workflows/{laplace,verify}.yml`, `Laplace-Operations/.github/workflows/laplace.yml`, `Laplace-Operations/components.lock.tsv` and the selected host's installed release. A candidate run and a deployed run can use different clients even on one host.
-- **Historical references.** On HART-DESKTOP the Wiki is archived under `E:\Repositories\Laplace_Archive\Laplace-Wiki` (`W/`). These paths can help recover earlier design decisions. The active workspace and build do not require an archive checkout. Check the date, attribution and later corrections before relying on a passage.
-  1. `W/Repositories/Laplace/docs/INVENTOR_RECORD.md` (verbatim inventor words), `INVENTION.md`, `INVENTIONS.md`, **Decided** items in `W/Sequence/Conflicts.md` + the ordered chapters in `W/Sequence/README.md`.
-  2. `W/Architecture.md`, `W/Engineering/Boundaries.md`, `W/Engineering/Standards.md`.
-  3. `W/Reference/{Formats,Types,Schema,SQL,Recipes,Ingest,Firmware,CLI,Checks}.md`.
-  4. `W/Sequence/{Forward,Firmware,Pull,Models,Export,Code,Chess,Games,Envelope,Database}.md`.
-  5. `W/Operations/README.md`, `W/Sequence/Maintenance.md` and `W/Repositories/Laplace/docs/guides/CI_OPERATOR_RUNBOOK.md`.
+Highways are shared numeric identifiers (ILI `i46360`, Wikidata `Q937`, PropBank `abandon.01`). Words in any language attest to a highway, so `dog → i46360 → 犬` is a path of witnessed strands. That path is what lets Laplace translate between languages.
+
+## 3. Execution grain
+
+- **Client (`Laplace-Native` + `Laplace-Engine`):** everything deterministic that does not need the database runs locally with zero DB trips: hashing, ICU UAX #29 segmentation, mmapped ROMs (`tier0.bin`, `tier0.flags`, `tier0.highway`, `tier0.chess`), centroids, Hilbert keys, EWKB packing, curve metrics, Syzygy probes and `lp_realize` over cached paths. The same decomposer that builds the ROMs builds the database records.
+- **Database (`Laplace-postgres`):** set, index, trajectory and consensus operators run as zero-SPI C inside shared buffers (`laplace_*`).
+- **Managed and web layers (`Laplace`, `Laplace-MCP`):** thin transport, auth, tenancy, billing and UI. They make one-line calls into native code. They never contain inline multi-CTE SQL, scoring, geometry, tokenization or text matching.
+- **Toolchain:** `icx -fp-model=precise -ffp-contract=off -march=x86-64-v2`, CORE-MATH, vectorized Eigen (`EIGEN_NO_CPUID EIGEN_DONT_PARALLELIZE`), MKL reproducible mode, explicit `cpuid` dispatch, ICU 78.2. Never `-ffast-math`, `-ax`, or disabled SIMD. Results must be bit-identical across hosts, thread counts and batch/window sizes.
+
+## 4. Conventional-AI reflexes that break Laplace
+
+These are the patterns that keep re-entering the code. Each one makes a local check pass while destroying the mechanism.
+
+| Reflex | Why it breaks Laplace | Do instead |
+| :--- | :--- | :--- |
+| Treating coordinate proximity as semantic similarity, adding dense embeddings or cosine k-NN | Geometry is form. Meaning comes from attestation and consensus. | Let geometry nominate; let witnessed strands and standings decide. |
+| Lowercasing, stripping, stemming or trimming before hashing | Breaks same content = same hash and loses bytes. | Hash exact content; relate variants through attestations and S³ locality. |
+| Whitespace/regex tokenizers, Latin-specific splitting, `"Ideographic"` flags | Laplace is script-agnostic. | ICU UAX #29 via `lp_text_decompose`; separators stay in the path. |
+| Edge or lookup tables (`precedes`, `contains`, `continues_to`, `*_observations`), placeholder rows | Duplicates what trajectories already encode. | Query `physicality.path` with `laplace_path_ops`. |
+| Binary cliffs: mean-relative cutoffs, fixed top-k, `df > fan` switches, hub flags, closed-class POS lists that route to different code paths | A small change in the prompt flips the whole strategy, producing answers that appear and disappear for paraphrases. | Continuous measures (self-information, standing confidence, coverage of weighted obligations) with parameters declared in firmware. Similar inputs must produce similar outcomes. |
+| Outcomes that depend on wall-clock time, server load or thread count | The same prompt on the same substrate gives different answers under concurrent ingest. | Bound work in deterministic units (probes, rows, hops, tokens). A wall-clock limit may fail the request as an explicit timeout; it may not select a different answer. |
+| Intent classifiers, templates, dataset-specific answer chains, hardcoded relation names in C | Pattern matching replaces the mechanism. | Firmware opcodes over generic attestation/trajectory operators. |
+| Chunking (`MaxLines`, sliding windows) | Destroys the DAG. | Lossless decomposition from codepoint to trunk. |
+| Storing raw weights, treating model tokens as non-text | Models must assimilate into the same handles. | Transient reduction to text-entity circuits and standings (`raw_weight_bytes_retained = 0`). |
+| Narrowing scope to make a check pass (dropping inputs, special-casing a test prompt, disabling a path, weakening an assertion) | The check passes while the system no longer works. | Fix the mechanism or report the failure. |
+| Silent fallback (serial instead of parallel, re-parse instead of stream, default instead of requested parameter) | Defects hide for months as slowness or wrong answers. | Every degraded path is reported in the receipt or log and fails its test. |
+
+## 5. Three components that must not be conflated
+
+Laplace's cognition is three separate things. Most broken changes put the job of one into another.
+
+| Component | What it is | What it is not |
+| :--- | :--- | :--- |
+| **SQL transformer (forward pass)** | The computation of one turn: a prompt (or any part of the substrate used as a prompt) is resolved into handles and run through indexed probes over trajectories, attestations and standings, emitting one grounded step at a time. It is the transformer's math (Q/K/V/O, gating, selection) re-expressed as set and index operations. The same probes supply model export (Mold-a-Model) and model diff. | Not a chatbot layer, intent router, template filler or retrieval-plus-summary. It contains no knowledge of particular datasets, relation names, languages or question types. |
+| **Personality firmware** | A detached, content-addressed `.firmware` program that tells the forward pass *how* to use the substrate: hop tax, fan, hops, deviation multiplier `k`, temperature/tie policy, role weights by part of speech, which relations to read or refuse, negation operators, election order, emission budget, completeness threshold, OODA rounds. Every behavioral number and every dataset- or language-specific name lives here or in a recipe. Different firmware (deductive, critical, coding, chess, …) = different personality over the same knowledge. | Never a record in the substrate, never knowledge, never a place where answers are written. Changing firmware changes behavior, never truth. |
+| **Gödel engine / OODA loop** | The closed loop that turns consequences into testimony: Observe (receipts, compiler and test output, game results, abstentions) → Orient (against substrate evidence) → Decide (a hypothesis, an AST/trajectory patch, a move) → Act (compile, run, play, answer) → witness the outcome as positive or negative attestation, then repeat. Incompleteness is the discovery signal: a failure or abstention asks what structure would have made the answer reachable. Source: `src/forward/ooda.c`; rounds set by firmware `ooda N`. | Not the forward pass and not a retry wrapper. It does not invent outcomes: every outcome it records comes from a real toolchain, test, game or verifier run. |
+
+Knowing never changes doing, and doing never alters truth: the substrate holds what is known, firmware selects how it is used, the forward pass computes, and OODA records what actually happened when it was used.
+
+### No hardcoded examples, no simulations
+
+- No code path exists for a particular prompt, sentence, entity, dataset, language or test case. A C branch that mentions a relation name, a part-of-speech list, an example word or a question shape is a defect; that choice belongs in firmware or a recipe.
+- No simulated evidence: no fake compiler results, synthetic game outcomes, mocked databases, canned receipts or fixtures standing in for live behavior. A fixture tests a parser or a contract; it never demonstrates cognition.
+- No surface-matching shortcuts: an answer's own words repeating prompt words are not evidence; a shared container is not a relation; a frequent co-occurrence is not a claim.
+- A capability that does not work yet abstains or fails explicitly. It is never replaced by a demo that produces the expected text.
+
+## 6. Forward pass (the SQL transformer)
+
+- The session is the ordered, authorized trajectory. A continuing client can send only the new observation and session key. Keep separate the current observation, earlier occurrences, corrections, instructions and attachments. A question about a claim supplies context without endorsing that claim. Firmware decides among supported actions. Attested language and discourse supply the possible readings.
+- Compare identities and intersect masks and trajectory postings in batches. Check direction, ordinal and runs on packed vertices. Resolve form coordinates for actual curve comparisons. Request only the binary fields an operator consumes. Rendering labels for discarded candidates and repeatedly reconstructing stored history are work to eliminate. Preserve repeated positions, scope and contrary evidence as batch sizes change.
+
+- Stages: `RESOLVE → COUPLE → ORIENT → ROUTE → SCAN → COMPOSE → PROPOSE → STEER → SELECT → REALIZE → WITNESS`. Each emitted step updates the active state and re-couples before the next. Source: `Laplace-Engine/src/forward/` (`program*.c`, `firmware.c`, `pull*.c`), firmware in `Laplace-Engine/firmware/`.
+- The prompt decomposes into existing handles. Each occurrence carries self-information I = log2(N+1) from GIN posting counts; unknown occurrences keep full information as open obligations.
+- An answer requires evidence for the open obligations. For several anchors that are not coordinated, the evidence is an attested relation or an ordered continuation connecting them. A shared container, an ontology hub or a high score alone is not a relation.
+- With no grounding the result is `abstained: ...` with empty text. A system that always abstains fails as surely as one that guesses.
+- Display labels are produced at `REALIZE`, never during probing.
+- Determinism: same prompt + same substrate + same firmware + same seed = same answer and same receipt.
+- Diagnose with receipts, not by guessing: `laplace turn --read --receipt-stdout "prompt"` emits `resolve` (per-occurrence df, information, salience, weight, masks), `frontier` (which occurrences are present in the candidate field), `grounding` (proposed vs eligible), `realize` (text and disposition) and `work` (wall time, probes, rows, truncation reason).
+
+## 7. Ingest
+
+- **One generic pipeline.** Recipes (`Laplace-Engine/recipes/<source>/`) and grammars are data; the decomposer is generic. Adding a source means writing a recipe, not C.
+- **Flow.** Decompose and deduplicate on the client (trunk-to-leaf existence checks, leaf-to-trunk inserts) into stage tables, then merge set-based into the four tables. Attestation and consensus publication run in bounded batches; a single source never commits tens of millions of rows in one statement. Indexes are created with the schema and stay live; never `--defer-indexes` or `DROP INDEX` for loads. Schema changes go through `laplace.sql.in` + `laplace.reconcile.sql`.
+- **Ordering.** Because identity is content, the final deduplicated set is the same in any order and the total overlap saved is roughly order-invariant. Order matters for: (a) reference resolution — a source whose records reference another source's identifiers runs after it (SemLink after PropBank/VerbNet, Predicate Matrix after both, FIDE links after FIDE); (b) reaching a usable substrate early; (c) keeping each run's batches bounded.
+- **Categories.** One catalog (`recipes/order` + recipe metadata) drives the CLI, CI and UI; no parallel hand-maintained lists. *Foundation* is the minimum needed for inference and conversation: Unicode, ISO 639, CILI, the WordNets, frame and role lexicons, Universal Dependencies. *Enrichment* adds knowledge and usage: dictionaries, encyclopedias, Wiktionary, ConceptNet, Tatoeba, OpenSubtitles, Gutenberg. Social/safety, geography (GeoNames, Natural Earth), mathematics, chess, media and models are separate categories.
+- **Opt-in sources.** Personal, operator and workspace sources (agent transcripts, operational logs, workspace code) are never included by a bare `laplace ingest`, a category run or the foundation. They run only when named explicitly.
+- **Throughput target.** Text should load end-to-end at roughly 3 minutes per GB into the populated database. Report decompose and load separately. `--no-load` timings and empty or throwaway databases do not establish load performance.
+- **Logs and journals** live in the app database (`app.*`), not in scattered files.
+
+## 8. Using the live system
+
+- **Laplace MCP (`laplace` server).** Exposes the substrate directly: `health`, `source_status`, `chat` (use `read_only: true` for diagnosis), `query`, `walk`, `facts`, `recall`, `taxonomy`, `translate`, `ingest`, `leaders`. Call `mcp_runtime` and `health` first to see which machine and database answer. On HART-DESKTOP it is served by IIS against the desktop `laplace` database. Tool definitions: `Laplace-MCP/native/api_mcp.c`; dispatch: `Laplace-MCP/native/http_shell.c`.
+- **CLI.** `laplace --where` (release, database, ROMs), `laplace status [--joins]`, `laplace ingest [--plan] [SOURCE...]`, `laplace turn --read --receipt-stdout "prompt"`. On hart-server the deployed CLI is `/opt/laplace/bin/laplace`.
+- **OpenAI-compatible endpoint:** `Laplace/app/Laplace.Endpoints.OpenAICompat` (`/v1/chat/completions`), consuming the native engine through `LaplaceEngineAbi`.
+- **Operations:** `pwsh Laplace-Operations/laplace.ps1 components|deploy|verify -Target desktop [-Installed]`.
+
+## 9. Engineering laws
+
+- **Fail loud.** Never accept a parameter, format, architecture, dial or scope and silently ignore it or substitute a default. Implement it or return an explicit error.
+- **One implementation.** Each substrate operation exists once in native code. Duplicate catalogs, helpers or scorers are defects even when parity tests keep them aligned.
+- **Small modules.** Single-responsibility files; no god-files, no `#ifdef _WIN32` inside domain logic, no copy-pasted JSON/buffer/SQL helpers, no per-source copies of a generic recipe.
+- **No magic constants in C.** Behavioral parameters belong in firmware or manifests.
+- **Project files carry implementation, not status.** No status reports, audit diaries, progress prose or benchmark narratives in the repositories. No personal details.
+
+## 10. Verification
+
+- Derive the expected result from the design and the source data before running a check. Tie every result to the revision, host, database and inputs exercised.
+- An exit code, HTTP 200, non-empty row, green CI run or self-consistent receipt does not establish correctness. Test both a grounded case and a related unsupported case; check paraphrases.
+- Runtime changes are exercised against the populated PostgreSQL 18 `laplace` database. Isolated databases are for installation, DDL and destructive unit tests only.
+- Performance claims cover the path that was slow, measured end-to-end, with plans and counters.
+- Verify the committed tree through the supported build and deploy path, not a hand-copied scratch tree.
+- Changed UI flows are walked in a real browser (`Laplace/web`).
+- Keep failed, skipped and blocked checks distinct. Full P5 qualification (multi-turn chat, `llama.cpp` running exported checkpoints, compiled and tested code repair, `fastchess` ladder, tenant isolation, `SUM(share_bp) = 10000`) is separate from routine delivery.
+
+## 11. Priorities
+
+Trace the requested operation from inputs to observable result across repositories; fix dependencies in this order and keep the original objective open until it works.
+
+- **P0** Requirements and truth: this core, the skill and generated ABI/SQL contracts agree with the code. Never present a stub or shortcut as working.
+- **P1** Data and schema: BLAKE3 identity, ROMs, the four tables, Glicko-2 series consensus, honest indexed operators (`laplace_couple`, `laplace_pull`, `laplace_forward`, `laplace_salience`, `laplace_holders`, `laplace_realize`).
+- **P2** Native engine, in order: (1) the stateful forward pass with firmware, (2) Gödel/OODA code construction (`ooda.c`: AST/trajectory composition, compiler/test outcomes witnessed, repair), (3) model assimilation and Mold-a-Model (`model.c`, `mold.c`, GGUF/Safetensors writers), (4) substrate chess (`chess_search.c`: game-altitude `[P0..Pn]` standings, out-of-book GiST nomination, Fréchet/DTW, Syzygy, `chess.firmware`; no material or piece-square heuristics).
+- **P3** Thin API: OpenAI-compatible endpoints, MCP, UCI. Reject unsupported options explicitly.
+- **P4** One product UI in `Laplace/web`, bound to verified contracts.
+- **P5** Live qualification and deployment: HART-DESKTOP → hart-server → hart-prod.
+
+## 12. Repositories and hosts
+
+Laplace is an independent, unreleased project. Desktop, staging and production are environment names in the release and continuity test architecture. A service or failover route can be active without a public release or external customers. Verify the actual target and traffic before describing it.
+
+- **Build chain** (`icx-release` into `$LAPLACE_BUILD/<repo>/icx-release`; `D:\Libraries\build\Laplace` on the desktop): PostgreSQL 18 + PostGIS → `Laplace-Native` → `Laplace-postgres` → `Laplace-Engine` (CLI, `LaplaceEngine`, `recipes/`, `firmware/`) → `Laplace-MCP` and `Laplace` (`app/Laplace.slnx`, `db/schema/*.sql`, `web/`). Supporting: `Laplace-UCI`, `Laplace-Operations`. Never read or edit the frozen `Laplace-Refactor`.
+- **HART-DESKTOP** (`100.70.222.78`, Windows development, IIS `https://dev.hartonomous.com`). Metered connection: ingest only from local `E:\Data\Ingest`; never bulk-download. Source `E:\Repositories\Laplace`, build `D:\Libraries\build\Laplace`, work `E:\Data\Laplace\work`, pgdata `E:\Data\Laplace\pgdata`, WAL `D:\Data\Laplace\pg_wal`, database `laplace`. The desktop database may be dropped and recreated for development rebuilds; weigh rebuild cost against in-place repair, and do not re-ingest unchanged sources to test unrelated changes.
+- **hart-server** (`100.76.181.27`, Linux staging, CI and database host, `https://staging.hartonomous.com`). `ssh hart-server`; `/repos/src`, `/repos/build`, `/vault/Data`, `/vault/models`. PostgreSQL 18: `laplace` (staging substrate, also the business-continuity substrate for production while hart-cloud is offline), `laplace-app`, `laplace-mono` (legacy). Use `psql -h /tmp -U laplace` over SSH. Services: `laplace-api`, `laplace-mcp`, `laplace-modular-mcp`, `laplace-mono-uci`.
+- **hart-prod** (`100.124.95.17`, GCP production, `www.`/`api.`/`mcp.hartonomous.com`). `ssh hart-prod`; `/opt/laplace`, local `laplace-app`, remote substrate selected by deployed configuration. Hosts `laplace-api`, `laplace-mono-uci`, and the single Lichess bot controller `laplace-mono-lichess`.
+- **hart-cloud** (`100.103.255.122`): intended production substrate and on-demand AVX-512 qualification VM. A running VM does not by itself switch the substrate; check the declared connection and database readback.
+- **Delivery:** compare `Laplace/.github/workflows/{laplace,verify}.yml`, `Laplace-Operations/.github/workflows/laplace.yml`, `Laplace-Operations/components.lock.tsv` and the host's installed release. The CLI and the product can run different releases on the same host.
+- **Historical design record** (optional, may be superseded): `E:\Repositories\Laplace_Archive\Laplace-Wiki\` — `Repositories/Laplace/docs/{INVENTION,INVENTIONS}.md`, `Sequence/Conflicts.md` (Decided items), `Architecture.md`, `Reference/*.md`, `Sequence/*.md`.
+
+## 13. Working method
+
+- Incorporate clarifications into the current objective and carry unresolved work forward. Keep inventor decisions, engineering proposals and observations separate. A new example illustrates a class of behavior. Verify related cases before claiming a general fix.
+- Treat a latency example as an observation. Require a specific acceptance threshold only when one was actually specified. Measure completeness, end-to-end latency, repeated work, workers, per-core CPU, buffers, I/O and queue depth together. A fast single run cannot certify batching or parallelism.
+
+- Investigate before asserting: read the code path, query the data, run the receipt. State what was observed and what remains unverified.
+- Fix defects by class, not by instance. When one sequential, unpruned, unbatched or re-scanning code path is found, search every layer (PG operators, engine readers and writers, ingest orchestration, managed callers) for the same pattern and fix them together. Code that is named or structured as parallel, batched or chunked is not evidence that it runs that way: confirm with plans, counters, CPU and I/O queue depth.
+- When instructions conflict with each other or with this core, surface the conflict instead of choosing silently.
+- When an action is blocked, name the action and the constraint, and continue independent work.
+- Persist repeatable investigations as tools or fixtures in the owning repository.
