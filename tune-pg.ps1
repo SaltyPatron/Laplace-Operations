@@ -332,7 +332,7 @@ function TuneDeclared {
         max_parallel_maintenance_workers = "$($p.gather)"
         jit                              = 'off'
         enable_parallel_append           = 'on'
-        gin_pending_list_limit           = '256MB'
+        gin_pending_list_limit           = '4MB'
         autovacuum_max_workers           = "$($p.avw)"
         autovacuum_naptime               = '30s'
         autovacuum_vacuum_cost_delay     = '2ms'
