@@ -76,6 +76,14 @@ if ($Step -eq 'install') {
     $env:DESTDIR = $stage
     try { & cmake.exe --install (Join-Path $env:LAPLACE_BUILD 'Laplace-postgres\icx-release') | Out-Null; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
     finally { Remove-Item Env:DESTDIR -ErrorAction SilentlyContinue }
+    # Bind the detached pull selectors to the same tier 0 and highway as
+    # the installed readers. Stage them before publishing any new module.
+    $engine = Join-Path $env:LAPLACE_BUILD 'Laplace-Engine\icx-release\laplace.exe'
+    $control = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Filter 'laplace.control')
+    if ($control.Count -ne 1) { throw 'Expected one staged PostgreSQL extension control file' }
+    $routes = Join-Path $control[0].DirectoryName 'laplace.routes'
+    & $engine firmware --operation pull --routes $routes | Out-Null
+    if ($LASTEXITCODE) { throw 'Cannot compile pull firmware selectors for PostgreSQL' }
     $drive = Split-Path $env:LAPLACE_PG_DIR -Qualifier
     $pgNorm = [IO.Path]::GetFullPath($env:LAPLACE_PG_DIR).TrimEnd('\') + '\'
     $deployRoot = if ($env:LAPLACE_DEPLOY) { [IO.Path]::GetFullPath($env:LAPLACE_DEPLOY) } else { $null }

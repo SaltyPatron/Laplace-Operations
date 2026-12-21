@@ -40,6 +40,9 @@ done
 # Installed by same-filesystem atomic rename, never by overwriting in place:
 # a backend that has the old library mapped keeps the old inode.
 [ "${1:-}" = install ] && { stage=$(mktemp -d); DESTDIR=$stage cmake --install "$LAPLACE_BUILD/Laplace-postgres/icx-release" >/dev/null
+  control=$(find "$stage" -type f -name laplace.control)
+  [ -f "$control" ] || { echo 'Expected one staged extension control file' >&2; exit 1; }
+  "$LAPLACE_BUILD/Laplace-Engine/icx-release/laplace" firmware --operation pull --routes "$(dirname "$control")/laplace.routes" >/dev/null
   (cd "$stage" && find . -type f) | while read -r f; do
     dst="/${f#./}"
     mkdir -p "$(dirname "$dst")"
