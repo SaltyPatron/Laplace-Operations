@@ -14,15 +14,12 @@ foreach ($site in $sites) {
             . "$PSScriptRoot/../development/credentials.ps1"
             $d=Get-Content "$PSScriptRoot/../development/installation.json" -Raw | ConvertFrom-Json
             if ($site.host -ine $env:COMPUTERNAME -or $site.browser_origin -ne 'https://dev.hartonomous.com') { throw 'Unexpected desktop installation' }
-            $session=New-DevelopmentBaoSession $d
             try {
-                $path=(Get-DevelopmentSecretPaths $d)['laplace-api'] -replace '^kv/','kv/data/'
-                $payload.token=(Invoke-DevelopmentBao $d GET $path $session).data.data.operator_token
+                $payload.token=(Get-DevelopmentSecrets $d).'laplace-api'.operator_token
                 if (!$payload.token) { throw 'No operator credential on desktop' }
                 Invoke-Program py @('-3','-B','-X','utf8',$program) ($payload | ConvertTo-Json -Compress)
             } finally {
                 $payload.Remove('token')
-                $null=Invoke-DevelopmentBao $d POST 'auth/token/revoke-self' $session @{}
             }
         } else {
             if ("$($site.host) $($site.browser_origin)" -notin 'hart-server https://staging.hartonomous.com','hart-prod https://www.hartonomous.com') { throw 'Unexpected hosted installation' }

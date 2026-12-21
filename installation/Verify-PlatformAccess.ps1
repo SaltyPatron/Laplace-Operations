@@ -33,7 +33,6 @@ foreach($item in @(Get-ChildItem Env: | Where-Object Name -Like 'PG*')){
     $saved[$item.Name]=$item.Value
     Remove-Item -LiteralPath ('Env:'+$item.Name)
 }
-$token=$null
 try {
     $env:PGSSLMODE='verify-full'; $env:PGSSLROOTCERT=$d.root_certificate
     $env:PGREQUIREAUTH='sspi'; $env:PGCONNECT_TIMEOUT='10'
@@ -53,9 +52,7 @@ SELECT coalesce(json_agg(row_to_json(p)), '[]'::json) FROM (
     try{$bindings=($raw -join "`n") | ConvertFrom-Json}catch{throw 'Application identity readback has an invalid contract.'}
     $resolved=@(Resolve-PlatformAdministratorBindings $expected @($bindings) $policy)
     . "$PSScriptRoot/../development/credentials.ps1"
-    $token=New-DevelopmentBaoSession $d
-    $path=(Get-DevelopmentSecretPaths $d)['laplace-api'] -replace '^kv/','kv/data/'
-    $record=(Invoke-DevelopmentBao $d GET $path $token).data.data
+    $record=(Get-DevelopmentSecrets $d).'laplace-api'
     if(-not $record.operator_token){throw 'The enrolled installation credential is missing.'}
     $headers=@{'X-Laplace-Operator-Token'=$record.operator_token}
     try{
@@ -80,10 +77,6 @@ SELECT coalesce(json_agg(row_to_json(p)), '[]'::json) FROM (
     } | ConvertTo-Json -Depth 6
 } finally {
     $headers=$null; $record=$null; $raw=$null; $bindings=$null; $resolved=$null
-    try { if($token){$null=Invoke-DevelopmentBao $d POST 'auth/token/revoke-self' $token @{}} }
-    finally {
-        $token=$null
-        foreach($item in @(Get-ChildItem Env: | Where-Object Name -Like 'PG*')){Remove-Item -LiteralPath ('Env:'+$item.Name)}
-        foreach($name in $saved.Keys){[Environment]::SetEnvironmentVariable($name,$saved[$name])}
-    }
+    foreach($item in @(Get-ChildItem Env: | Where-Object Name -Like 'PG*')){Remove-Item -LiteralPath ('Env:'+$item.Name)}
+    foreach($name in $saved.Keys){[Environment]::SetEnvironmentVariable($name,$saved[$name])}
 }
