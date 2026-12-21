@@ -47,6 +47,7 @@ def main():
     parser.add_argument('--installation', type=Path, required=True)
     parser.add_argument('--role', required=True, help='Existing human database identity; never the MCP OS peer role')
     parser.add_argument('--work', type=Path, required=True)
+    parser.add_argument('--journal-database', help='Application database on the selected substrate host')
     parser.add_argument('--data', type=Path, required=True)
     parser.add_argument('--source', type=Path, help='Source checkout estate read by workspace-code recipes')
     parser.add_argument('--models', type=Path, help='Local model estate read by tokenizer recipes; no download')
@@ -61,6 +62,8 @@ def main():
             parser.error('Installation, work, command and configuration paths must be absolute')
     profile = {'schema': 'laplace.modular-client/v1', 'installation': str(args.installation),
                'role': args.role, 'work': str(args.work), 'data': str(args.data)}
+    if args.journal_database:
+        profile['journal_database'] = args.journal_database
     for key in ('source', 'models'):
         value = getattr(args, key)
         if value is not None:

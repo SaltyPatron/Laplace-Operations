@@ -27,6 +27,7 @@ try {
     # Capture input locations at installation. The normal launcher must not
     # depend on a developer shell or inherit another client's LAPLACE_* values.
     $inputArgs = @()
+    if ($client.journal_database) { $inputArgs += @('--journal-database', [string]$client.journal_database) }
     if($ConfigureDatabase){$inputArgs+='--configure-database'}
     foreach ($root in @(@{Key='source'; Variable='LAPLACE_SRC'}, @{Key='models'; Variable='LAPLACE_MODELS'})) {
         $value = if ($client.($root.Key)) { $client.($root.Key) } else { [Environment]::GetEnvironmentVariable($root.Variable) }

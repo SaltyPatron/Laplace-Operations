@@ -42,6 +42,7 @@
     "libimalloc.dll"
   ],
   "operator_client": {
+    "journal_database": "laplace-desktop-app",
     "windows_sid": "S-1-5-21-1955383224-1799969050-1119319971-1001",
     "role": "ahart",
     "data": "E:/Data/Ingest",
