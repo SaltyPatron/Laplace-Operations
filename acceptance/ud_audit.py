@@ -1,4 +1,4 @@
-"""Compare UD releases from raw CoNLL-U without loading a database or moving source records."""
+"""Measure UD releases from raw CoNLL-U without loading a database or moving source records."""
 import argparse
 from collections import Counter
 from contextlib import nullcontext
@@ -11,7 +11,7 @@ import tempfile
 OPS = Path(__file__).resolve().parents[1]
 
 
-def inspect_file(stream, report, file):
+def inspect_file(stream, report, file, observed=None):
     totals, labels, flags = report["counts"], report["relations"], report["misc"]
     parents, roles, forms = [], [], {}
     length = index = 0
@@ -33,6 +33,8 @@ def inspect_file(stream, report, file):
                 totals["multiword_ranges"] += 1
                 has_range = True
                 continue
+            if observed is not None and word in observed and pos != b"_":
+                observed[word][pos.decode()] += 1
             if deps != b"_":
                 for dep in deps.split(b"|"):
                     totals["enhanced_edges"] += 1
@@ -44,6 +46,7 @@ def inspect_file(stream, report, file):
                 has_empty = True
                 continue
             length += 1
+            report["upos"][pos.decode()] += 1
             totals["words"] += 1
             if not key.isdigit() or int(key) != length:
                 totals["nonconsecutive"] += 1
@@ -100,19 +103,25 @@ def inspect_file(stream, report, file):
         raise ValueError(f"No terminating delimiter: {file}")
 
 
-def audit(root, snapshot=None):
+def audit(root, snapshot=None, forms=None):
     from itertools import chain
-    report = dict(counts=Counter(), relations=Counter(), misc=Counter(), head_edges=Counter(),
+    report = dict(counts=Counter(), relations=Counter(), upos=Counter(), misc=Counter(), head_edges=Counter(),
                   deepest={}, languages={}, files={})
     if snapshot:
         directory = root / snapshot["sources"]["universal-dependencies"]
         paths = sorted(root / name for name in snapshot["files"] if name.endswith(".conllu"))
     else:
         directory = root / "UD-Treebanks"
-        release, = [p for p in directory.glob("ud-treebanks-*") if p.is_dir()]
+        releases = sorted(p for p in directory.glob("ud-treebanks-*") if p.is_dir())
+        if len(releases) != 1:
+            raise ValueError(f"Cannot identify a unique UD directory in {directory}: {releases}")
+        release, = releases
+        report["release"] = release.name
         paths = sorted(release.rglob("*.conllu"))
     if not paths:
         raise ValueError("No CoNLL-U data")
+    if forms is not None:
+        report["file_bytes"] = {}
     for path in paths:
         file = path.relative_to(directory).as_posix()
         code = path.name.split("_",1)[0]
@@ -124,11 +133,45 @@ def audit(root, snapshot=None):
                 for line in f:
                     digest.update(line)
                     yield line
-            inspect_file(chain(read(), [b"\n"]), report, file)
+            inspect_file(chain(read(), [b"\n"]), report, file, forms)
+            if forms is not None:
+                report["file_bytes"][file] = f.tell()
         if snapshot and digest.hexdigest()!=snapshot["files"][path.relative_to(root).as_posix()][1]:
             raise ValueError(f"Snapshot mismatch for {file}")
         report["files"][file] = [digest.hexdigest(), report["counts"]["sentences"]-before]
     report["languages"] = {c:sorted(set(v)) for c,v in report["languages"].items()}
+    if forms is not None:
+        report["forms"] = {word.decode(): counts for word, counts in forms.items()}
+    return report
+
+
+def check_archive(root, report):
+    """Bind the extracted UD inputs to their sibling archive without extracting it."""
+    import tarfile
+    release = report["release"]
+    archive = root / "UD-Treebanks" / (release + ".tgz")
+    remaining = set(report["files"])
+    with tarfile.open(archive, "r|gz") as stream:
+        for member in stream:
+            if not member.name.endswith(".conllu"):
+                continue
+            name = member.name.removeprefix("./")
+            if name not in remaining or not member.isfile():
+                raise ValueError(f"Unexpected or duplicate archive entry {name}")
+            with stream.extractfile(member) as data:
+                digest = hashlib.file_digest(data, "sha256").hexdigest()
+            if report["files"][name][0] != digest:
+                raise ValueError(f"Archive differs from extracted file {name}")
+            remaining.remove(name)
+    if remaining:
+        raise ValueError(f"Inputs absent from archive: {sorted(remaining)}")
+    return {"archive": archive.name, "matched": len(report["files"])}
+
+
+def local_audit(root, words, archive):
+    report = audit(root, forms={word.encode(): Counter() for word in words})
+    if archive:
+        report["archive_check"] = check_archive(root, report)
     return report
 
 
@@ -136,7 +179,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot", type=Path, help="Read this pinned release in HART-CLOUD instead of local staging data")
     parser.add_argument("--worker", action="store_true")
+    parser.add_argument("--local", type=Path, help="Audit a local ingest root containing UD-Treebanks")
+    parser.add_argument("--form", action="append", default=[], help="Count exact FORM/UPOS pairs in local inputs")
+    parser.add_argument("--archive", action="store_true", help="Require byte parity with the local release archive")
     args = parser.parse_args()
+    if args.local:
+        if args.worker or args.snapshot:
+            parser.error("--local and remote modes are mutually exclusive")
+        print(json.dumps(local_audit(args.local, args.form, args.archive), sort_keys=True))
+        sys.exit(0)
+    if args.form or args.archive:
+        parser.error("--form and --archive require --local")
     from installed_parity import linux, linux_files
     if args.worker:
         from cloud_corpus import load_snapshot, mounted
