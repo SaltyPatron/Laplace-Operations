@@ -1,4 +1,4 @@
-"""Read-only comparison of publisher IDS trees with admitted Unicode descriptions on staging."""
+"""Read-only comparison of publisher IDS trees with admitted Unicode descriptions."""
 from collections import Counter
 import hashlib
 import json
@@ -52,16 +52,19 @@ def description(text, operators, leaves):
     return stack[0] if len(stack) == 1 else None
 
 
-def descriptions(db):
+def descriptions(db, witness=None):
     # Retain the U-source identifier. Field 2 may denote a related variant
     # and is not an unconditional assertion of character identity.
+    if witness is not None and (len(witness)!=32 or set(witness)-set('0123456789abcdef')):
+        raise ValueError("Invalid Unicode witness ID")
+    selected = " AND w.witness='" + witness + "'::blake3" if witness else ""
     return db.rows("""
     WITH claims AS MATERIALIZED (
         SELECT p.entity, laplace_parts(p.path) k, w.witness, w.lineage
         FROM laplace_containers(ARRAY[laplace_id('ideographic description')],'{}'::smallint[]) p
         JOIN public.attestation a ON a.claim=p.entity AND a.games>0
         JOIN laplace_witnesses_named() w USING(witness)
-        WHERE w.name='Unicode Character Database' AND laplace_path_length(p.path)=3
+        WHERE w.name='Unicode Character Database' """ + selected + """ AND laplace_path_length(p.path)=3
           AND (laplace_parts(p.path))[2]=laplace_id('ideographic description'))
     SELECT json_build_array(laplace_text(k[1]), laplace_text(k[3]), k[3], entity, witness, lineage)
     FROM claims ORDER BY witness, entity""")
@@ -93,7 +96,7 @@ def stored_trees(db, roots):
     return {root: expand(root) for root in roots}
 
 
-def compare(ucd, db):
+def compare(ucd, db, witness=None):
     operators, leaves = properties(ucd / "PropList.txt")
     source = (ucd / "USourceData.txt").read_bytes()
     lines = source.decode("utf-8-sig").splitlines()
@@ -106,7 +109,7 @@ def compare(ucd, db):
             if fields[0] in entries:
                 raise ValueError("Duplicate U-source identifier")
             entries[fields[0]] = fields
-    claims = descriptions(db)
+    claims = descriptions(db, witness)
     trees = stored_trees(db, {row[2] for row in claims})
     counts = Counter()
     differences = {}
@@ -135,6 +138,23 @@ def compare(ucd, db):
                 counts=counts, differences=differences)
 
 
+def check_desktop(ucd, witness=None):
+    from installed_parity import desktop
+    from role_evidence import turn_context
+    config = desktop()
+    query = turn_context(config)[-1]
+
+    class Read:
+        @staticmethod
+        def rows(sql):
+            return query("SELECT coalesce(json_agg(row_to_json(t)->'json_build_array'),'[]'::json) "
+                         "FROM (" + sql + ") t")
+
+    report = compare(ucd, Read(), witness)
+    report.update(host=config['host'], database=config['db'], checked_witness=witness)
+    return report
+
+
 def main():
     if socket.gethostname().split(".")[0].lower() != "hart-server":
         raise ValueError("Expected staging")
@@ -150,6 +170,15 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--desktop"]:
+        import argparse
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument('--desktop', required=True, type=Path, metavar='UCD')
+        parser.add_argument('--witness')
+        args = parser.parse_args()
+        result = check_desktop(args.desktop, args.witness)
+        print(json.dumps(result, sort_keys=True))
+        sys.exit(int(bool(result['missing'] or result['extra'] or result['differences'] or not result['publisher'])))
     if sys.argv[1:] == ["--worker"]:
         sys.exit(main())
     if sys.argv[1:]:

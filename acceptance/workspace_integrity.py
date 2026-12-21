@@ -57,10 +57,10 @@ def inventory(root):
     source = root / "Laplace-Engine/recipes/workspace-code/source"
     repos = re.findall(r"^files \$LAPLACE_SRC/([\w.-]+)$", source.read_text(encoding="utf-8"), re.M)
     for repo in repos:
-        if not repo.startswith("Laplace") or repo == "Laplace-Refactor":
+        if repo.casefold() == "laplace-refactor" or repo in (".", ".."):
             raise ValueError("unexpected workspace recipe path")
         base = (root / repo).resolve()
-        if not base.is_relative_to(root) or not base.is_dir():
+        if base.parent != root or base.name != repo or not (base / ".git").exists():
             raise ValueError(f"missing workspace repository {repo}")
         listing = subprocess.check_output(["git", "-C", str(base), "ls-files", "-z", "--cached", "--others", "--exclude-standard"])
         for name in listing.decode("utf-8").split("\0"):
