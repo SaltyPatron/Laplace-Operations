@@ -7,7 +7,7 @@ select count(distinct witness)=2 as valid_roots
 from laplace_witnesses_named() where witness in (:'first'::blake3,:'second'::blake3) \gset
 \if :valid_roots
 \else
-    do $ begin raise exception 'Two distinct registered sources are required'; end $;
+    do $check$ begin raise exception 'Two distinct registered sources are required'; end $check$;
 \endif
 with cone as materialized (
   select entity, hops from laplace_above(array[:'anchor'::blake3],24,4096)
