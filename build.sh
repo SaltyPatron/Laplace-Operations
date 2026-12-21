@@ -24,6 +24,17 @@ for r in Laplace-postgres Laplace-Engine; do
   fi
   cmake -S "$LAPLACE_SRC/$r" -B "$b" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$here/toolchain/laplace.cmake" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLaplaceNative_DIR="$native/lib/cmake/LaplaceNative" -DLAPLACE_NATIVE="$LAPLACE_SRC/Laplace-Native" -DLAPLACE_OPERATIONS="$here" -DLAPLACE_TIER0="$LAPLACE_TIER0" -DLAPLACE_RECIPES="$LAPLACE_SRC/Laplace-Engine/recipes"
   cmake --build "$b"
+  # The PostgreSQL module legitimately leaves backend symbols unresolved.
+  # Reject forbidden SVML calls here, before installing a broken module.
+  if [ "$r" = Laplace-postgres ]; then
+    symbols=$(nm -D --undefined-only "$b/laplace.so")
+    case "$symbols" in
+      *__svml_*)
+        echo "Laplace-postgres requires SVML despite the floating-point contract:" >&2
+        printf '%s\n' "$symbols" | grep '__svml_' >&2
+        exit 1 ;;
+    esac
+  fi
   printf '%s' "$contract" > "$mark"
 done
 # Installed by same-filesystem atomic rename, never by overwriting in place:
