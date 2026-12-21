@@ -123,7 +123,7 @@ def publish(args, root, ud, subtitle_files, text, other, translation, axes, cont
         os.environ["LAPLACE_CONNINFO"] = target
         with Snapshot() as db:
             witnesses = dict(db.rows("SELECT json_build_array(name,witness) FROM laplace_witnesses_named()"))
-            grammar, parallel = witnesses["Universal Dependencies"], witnesses["OpenSubtitles"]
+            grammar, parallel = witnesses["Universal Dependencies treebanks"], witnesses["OpenSubtitles"]
             labels=[text,other,control[0],translation,"translation","upos","deprel"]
             for pos,rel,offset in axes+control[2]:
                 labels.extend([pos,rel,str(offset)])

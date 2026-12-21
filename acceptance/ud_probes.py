@@ -84,13 +84,13 @@ def probe():
             laplace_highway_fingerprint())""")[0]
         result["deployed"] = db.rows("""SELECT json_build_array(w.name, w.witness, w.trust, p.tier)
             FROM laplace_witnesses_named() w CROSS JOIN LATERAL laplace_physicalities(ARRAY[w.witness]) p
-            WHERE w.name IN ('Universal Dependencies','Open Multilingual Wordnet','OpenSubtitles','Tatoeba',
-            'Wiktextract','ConceptNet','GeoNames','PropBank','Open English WordNet') ORDER BY w.name,w.witness""")
+            WHERE w.name IN ('Universal Dependencies treebanks','Open Multilingual Wordnet','OpenSubtitles','Tatoeba',
+            'Wiktextract','Wiktextract (kaikki.org)','ConceptNet','GeoNames','PropBank','Open English WordNet') ORDER BY w.name,w.witness""")
         result["aligned"] = db.rows("""SELECT json_build_array(l.label, count(DISTINCT a.claim))
             FROM (VALUES ('deprel'),('upos')) l(label)
             LEFT JOIN LATERAL (SELECT a.claim FROM laplace_containers(ARRAY[laplace_id(l.label)],'{}'::smallint[]) p
             JOIN public.attestation a ON a.claim=p.entity AND a.games>0
-            JOIN laplace_witnesses_named() w ON w.witness=a.witness AND w.name='Universal Dependencies'
+            JOIN laplace_witnesses_named() w ON w.witness=a.witness AND w.name='Universal Dependencies treebanks'
             WHERE cardinality(laplace_parts(p.path))=3 AND (laplace_parts(p.path))[2]=laplace_id(l.label)) a ON true
             GROUP BY l.label ORDER BY l.label""")
         result["shared_senses"] = db.rows("""WITH senses AS MATERIALIZED (

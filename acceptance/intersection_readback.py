@@ -31,7 +31,7 @@ def check(config, ids):
     result = query(f"""
     WITH sources AS MATERIALIZED (
       SELECT name,witness,lineage FROM laplace_witnesses_named()
-      WHERE name IN ('OpenSubtitles','Universal Dependencies')
+      WHERE name IN ('OpenSubtitles','Universal Dependencies treebanks')
     ), observed AS (
       SELECT t.claim,s.name,t.source,s.lineage,t.context,t.occurrences
       FROM laplace_testimony({selected}, ARRAY(SELECT witness FROM sources ORDER BY witness)) t
@@ -49,7 +49,7 @@ def check(config, ids):
           AND EXISTS (SELECT FROM laplace_containers(ARRAY[anchor],'{{}}'::smallint[]) p
                       WHERE p.entity='{positive}'::blake3)))
     """)
-    expected = {positive: "OpenSubtitles", **{claim: "Universal Dependencies" for claim in ids["grammar"]}}
+    expected = {positive: "OpenSubtitles", **{claim: "Universal Dependencies treebanks" for claim in ids["grammar"]}}
     observed = {row["claim"] for row in result["testimony"] if row["occurrences"] > 0
                 and expected.get(row["claim"]) == row["name"]}
     wrong = [row for row in result["testimony"] if expected.get(row["claim"]) != row["name"]]

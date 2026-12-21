@@ -289,7 +289,7 @@ def annotation_links(query):
         SELECT coalesce(json_agg(json_build_object('word',word,'key',key,'value',value,'claim',p.claim::text,
           'witness',a.witness::text) ORDER BY word,key,value,a.witness),'[]'::json)
         FROM probes p JOIN attestation a USING(claim)
-        JOIN laplace_witnesses_named() s USING(witness) WHERE s.name='Universal Dependencies';
+        JOIN laplace_witnesses_named() s USING(witness) WHERE s.name='Universal Dependencies treebanks';
     """)
 
 
@@ -298,7 +298,7 @@ def event_links(query):
     return query("""
         WITH sources AS MATERIALIZED (
             SELECT name, witness, lineage FROM laplace_witnesses_named()
-            WHERE name IN ('Universal Dependencies','PropBank','SemLink','FrameNet','VerbNet')
+            WHERE name IN ('Universal Dependencies treebanks','PropBank','SemLink','FrameNet','VerbNet')
         ), patterns AS (
             SELECT word, relation, laplace_id(word) AS w, laplace_id(relation) AS r
             FROM unnest(ARRAY['gave','given','give','received','receive']) word

@@ -103,7 +103,7 @@ def main():
     data = args.file.read_bytes()
     records = re.split(r"\r?\n(?:\r?\n)+", data.decode("utf-8-sig").strip())
     with Snapshot() as db:
-        witnesses = db.rows("SELECT to_json(witness) FROM laplace_witnesses_named() WHERE name='Universal Dependencies'")
+        witnesses = db.rows("SELECT to_json(witness) FROM laplace_witnesses_named() WHERE name='Universal Dependencies treebanks'")
         if args.trunk not in witnesses:
             raise ValueError("unregistered Universal Dependencies witness")
         trunk = args.trunk
