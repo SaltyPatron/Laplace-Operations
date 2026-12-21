@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter, defaultdict
 import csv
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -19,12 +20,47 @@ def one(root, pattern):
     return paths[0]
 
 
-def xml_rows(root, source, rejected):
+def declared_errata(recipe):
+    edits = {}
+    for line in recipe.splitlines():
+        if line.startswith('erratum '):
+            _, name, digest, change = line.split(maxsplit=3)
+            if name in edits or not re.fullmatch('[0-9a-f]{32}', digest):
+                raise ValueError(f'Invalid erratum for {name}')
+            edits[name] = change.split('|')
+    return edits
+
+
+def publisher_xml(path, edits, corrected):
+    """Independently parse the publisher bytes. Keep each original parser diagnostic."""
+    if path.name not in edits:
+        return ET.parse(path)
+    raw = path.read_bytes()
+    try:
+        ET.fromstring(raw)
+    except ET.ParseError as exc:
+        diagnostic = str(exc)
+    else:
+        raise ValueError(f'Publisher input now parses without an erratum for {path.name}')
+    before, after = (item.encode('utf-8') for item in edits[path.name])
+    if not before or not after or raw.count(before) != 1:
+        raise ValueError(f'Erratum is not unique in {path.name}')
+    parsed = ET.fromstring(raw.replace(before, after, 1))
+    corrected[path.name] = dict(sha256=hashlib.sha256(raw).hexdigest(), diagnostic=diagnostic,
+                                rolesets=len(parsed.findall('.//roleset')),
+                                roles=len(parsed.findall('.//role')), examples=len(parsed.findall('.//example')))
+    return parsed
+
+
+def xml_rows(root, source, rejected, recipe='', corrected=None):
+    if corrected is None:
+        corrected = {}
     if source == 'propbank':
+        edits = declared_errata(recipe)
         files = sorted(root.glob('PropBank/propbank-*/frames/*.xml'))
         for path in files:
             try:
-                tree = ET.parse(path)
+                tree = publisher_xml(path, edits, corrected)
             except ET.ParseError as error:
                 rejected[str(path.relative_to(root))] = str(error)
                 continue
@@ -34,12 +70,32 @@ def xml_rows(root, source, rejected):
                     yield 'sense', (predicate.attrib['lemma'], 'sense', key)
                     if roleset.get('name'):
                         yield 'definition', (key, 'definition', roleset.attrib['name'])
+                    for example in roleset.findall('example'):
+                        text = example.findtext('text')
+                        if not text:
+                            rejected[f'{path.name}/{key}'] = 'missing example text'
+                            continue
+                        yield 'example', (key, 'usage example', text)
+                        if example.get('src'):
+                            yield 'attribution', (text, 'example source', example.attrib['src'])
+                        for rel in example.findall('propbank/rel'):
+                            if rel.text:
+                                yield 'predicate', (text, 'predicate', rel.text)
+                        for arg in example.findall('propbank/arg'):
+                            if not arg.text:
+                                continue
+                            label = arg.attrib['type']
+                            numbered = re.fullmatch(r'[RC-]*ARG([0-9]+)', label)
+                            role = (key, numbered[1]) if numbered else label
+                            yield 'argument', (text, role, arg.text)
                     for role in roleset.findall('roles/role'):
                         slot = key, role.attrib['n']
                         yield 'slot', (key, 'argument slot', slot)
                         yield 'number', (slot, 'number', role.attrib['n'])
                         if role.get('descr'):
                             yield 'description', (slot, 'description', role.attrib['descr'])
+        for name in edits.keys() - corrected.keys():
+            rejected.setdefault(name, 'declared input correction not verified')
         return
     directory = 'vn-gl' if source == 'verbnet-gl' else 'verbnet3.4'
     for path in sorted(root.glob(f'VerbNet/verbnet-*/{directory}/*.xml')):
@@ -270,7 +326,7 @@ def compare(rows, wid, query):
         values = list(counter.items())
         for pos in range(0, len(values), 16000):
             block = values[pos:pos + 16000]
-            subset = query(f"""
+            sql = f"""
                 WITH input AS (SELECT data->0 v, (data->>1)::bigint n FROM
                     jsonb_array_elements({sql_json(block)}) data),
                 expected AS MATERIALIZED (SELECT v,n,{expr} id FROM input),
@@ -282,7 +338,12 @@ def compare(rows, wid, query):
                         count(*) FILTER (WHERE tokens<n), count(*) FILTER (WHERE tokens>0 AND coalesce(matches,0)=0),
                         (SELECT json_agg(problem) FROM (SELECT v,n,tokens,matches FROM audited
                          WHERE tokens IS NULL OR tokens<n OR coalesce(matches,0)=0 LIMIT 3) problem))
-                FROM audited""")
+                FROM audited"""
+            try:
+                subset = query(sql)
+            except Exception as error:
+                error.add_note(f'{field} records {pos+1} through {pos+len(block)} for {wid}')
+                raise
             result['raw'] += sum(n for _, n in block)
             result['distinct'] += len(block)
             for key, count in zip(('missing', 'undercount', 'unrated'), subset[:3]):
@@ -303,8 +364,11 @@ def audit(root, source, share, query, witness=None):
               wn_rows if source in ('open-english-wordnet', 'open-multilingual-wordnet', 'princeton-wordnet') else
               corpus_rows if source in ('semlink', 'brown', 'wordframenet', 'roget-thesaurus') else mapping_rows)
     rejected = {}
-    fields = compare(parser(root, source, rejected), wid, query)
-    return dict(source=source, witness=wid, fields=fields, rejected=rejected)
+    corrected = {}
+    rows = (xml_rows(root, source, rejected, recipe, corrected) if parser is xml_rows
+            else parser(root, source, rejected))
+    fields = compare(rows, wid, query)
+    return dict(source=source, witness=wid, fields=fields, rejected=rejected, corrected=corrected)
 
 
 if __name__ == '__main__':
