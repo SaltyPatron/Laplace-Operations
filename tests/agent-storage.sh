@@ -21,3 +21,21 @@ printf 'other\n' > "$work/collision/new/input"
 if agent_move_storage "$work/collision/old" "$work/collision/new"; then echo 'merged conflicting storage trees'; exit 1; fi
 [[ $(cat "$work/collision/old/input") == original && $(cat "$work/collision/new/input") == other ]]
 echo 'PASS conflicting storage trees are refused without overwriting either'
+
+source <(sed -n '/^agent_prepare_grammars() (/,/^)/p' "$root/agents.sh")
+user=$(id -un)
+mkdir "$work/prepared" "$work/private"
+printf 'compiled\n' > "$work/prepared/language.so"
+printf 'pdf\n' > "$work/prepared/pdfium.so"
+if agent_prepare_grammars "$work/prepared" "$work/private/grammars"; then
+  echo 'Copied PDFium without notices'; exit 1
+fi
+[[ ! -e "$work/private/grammars" ]]
+printf 'notice\n' > "$work/prepared/pdfium-LICENSES.txt"
+agent_prepare_grammars "$work/prepared" "$work/private/grammars"
+diff -r "$work/prepared" "$work/private/grammars"
+printf 'runner build\n' > "$work/private/grammars/language.so"
+agent_prepare_grammars "$work/prepared" "$work/private/grammars"
+[[ $(<"$work/prepared/language.so") == compiled ]]
+[[ $(<"$work/private/grammars/language.so") == 'runner build' ]]
+echo 'PASS Engine gets private prepared grammars with notices and keeps subsequent runner builds'

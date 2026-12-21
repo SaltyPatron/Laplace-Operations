@@ -51,6 +51,36 @@ agent_move_storage() {
   fi
 }
 
+# Engine snapshots the prepared code grammars before adding its own recipe
+# grammars. Give a new runner private copies, never a link to the shared tree.
+agent_prepare_grammars() (
+  set -eu
+  local source=$1 target=$2 stage prefix
+  local -a as_runner=() files
+  if (( EUID == 0 )); then as_runner=(runuser -u "$user" --); fi
+  [[ ! -L "$target" ]] || { echo "Unexpected grammar link: $target" >&2; exit 1; }
+  if compgen -G "$target/*.so" >/dev/null; then exit 0; fi
+  shopt -s nullglob
+  files=("$source"/*.so)
+  # On a new host setup may have installed only the modular package so far.
+  if (( ! ${#files[@]} )) && [[ -r /etc/laplace/modular.json ]]; then
+    prefix=$(jq -er '.prefix | select(startswith("/"))' /etc/laplace/modular.json)
+    source="$prefix/current/share/grammars"
+    files=("$source"/*.so)
+  fi
+  (( ${#files[@]} )) || { echo "No prepared grammars in $source" >&2; exit 1; }
+  if [[ -f "$source/pdfium.so" ]]; then
+    [[ -s "$source/pdfium-LICENSES.txt" ]] || { echo 'Missing PDFium redistribution notices' >&2; exit 1; }
+    files+=("$source/pdfium-LICENSES.txt")
+  fi
+  stage=$("${as_runner[@]}" mktemp -d "${target}.XXXXXXXX")
+  trap '"${as_runner[@]}" rm -r -- "$stage"' EXIT
+  "${as_runner[@]}" cp --reflink=auto --preserve=mode,timestamps -- "${files[@]}" "$stage/"
+  "${as_runner[@]}" chmod 2775 "$stage"
+  "${as_runner[@]}" mv -T "$stage" "$target"
+  trap - EXIT
+)
+
 # ---------------------------------------------------------------------------------------------- one repository
 agent(){ repo=$1; part "$repo"
   id "$user" >/dev/null 2>&1 || { echo "no user $user: sudo ./setup.sh packages first"; exit 1; }
@@ -75,6 +105,9 @@ agent(){ repo=$1; part "$repo"
   fi
   # the directories: the agent's, the shared group's, group-writable, so the operator reads its logs and builds
   install -d -o "$user" -g "$group" -m 2775 "$agent_home" "$d" "$r" "$LAPLACE_WORK/agents" "$LAPLACE_BUILD/agents" "$agent_work" "$agent_build"
+  if [[ $repo == Laplace-Engine ]]; then
+    agent_prepare_grammars "$LAPLACE_GRAMMARS" "$agent_build/grammars"
+  fi
   # the environment every job on this runner gets (the runner reads .env at its root): its own builds and work, the
   # machine's dependencies and data; its checkouts are the workspace, which the workflow names as LAPLACE_SRC.
   # Not the database: that is laplace.env's alone, so a job reads the one name every operator reads
