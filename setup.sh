@@ -99,7 +99,7 @@ part(){ echo; echo "=== $1   $(date -u +%H:%M:%S)"; }
 # missing one is made. Anything not Laplace's is not there.
 VOLUMES=$LAPLACE_VOLUMES
 # Packages from the distribution: the build tools and the libraries PostgreSQL, PostGIS, PROJ and GDAL are built on.
-PACKAGES="build-essential cmake ninja-build meson pkg-config flex bison liburing-dev libssl-dev liblz4-dev libzstd-dev
+PACKAGES="build-essential cmake ninja-build meson pkg-config flex bison cargo-1.91 liburing-dev libssl-dev liblz4-dev libzstd-dev
 libreadline-dev zlib1g-dev libxml2-dev libsqlite3-dev libtiff-dev libcurl4-openssl-dev libprotobuf-c-dev
 protobuf-c-compiler libjson-c-dev libeigen3-dev xfsprogs lvm2 openssl linux-tools-$(uname -r) linux-tools-generic
 sqlite3 autoconf automake libtool libgmp-dev libmpfr-dev curl ca-certificates jq logrotate rsyslog"   # linux-tools: perf for the running kernel; sqlite3: PROJ's build runs it; autotools: PostGIS's autogen; GMP, MPFR: PostGIS 3.6
@@ -376,6 +376,12 @@ deps(){ part dependencies
     [ -e "$LAPLACE_PG_DIR/lib/$m.so" ] && say "contrib $m" "built and installed" || say "contrib $m" "DID NOT INSTALL: PostgreSQL's build is not at $LAPLACE_WORK/postgresql"
   done
   shared
+  # The generator is a host dependency, independent of the build cache
+  # and of the account that later runs deploy.sh or a workflow.
+  local generator
+  generator=$(runuser -u "$op" -- bash "$here/installation/tree-sitter-cli.sh" "$LAPLACE_TREESITTER" "$LAPLACE_DEPS")
+  export LAPLACE_TREESITTER_CLI=$generator
+  say "tree-sitter-cli" "$generator"
 }
 cluster(){ part cluster
   install -d -o "$PG_OS_USER" -g "$PG_OS_USER" -m 700 "$PGDATA" "$PGWAL" "$PGTEMP"
