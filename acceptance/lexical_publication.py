@@ -58,31 +58,50 @@ def xml_rows(root, source, rejected):
                     yield 'frame', (key, 'syntactic frame', desc.attrib['primary'])
 
 
+def lmf_rows(path, codes):
+    keys = {}
+    languages = []
+    for _, node in ET.iterparse(path):
+        if node.tag == 'Lexicon':
+            languages.append(node.attrib['language'])
+        if node.tag == 'Synset':
+            ili = node.get('ili')
+            keys[node.attrib['id']] = ili if ili and ili != 'in' else node.attrib['id']
+        if node.tag in ('Synset', 'LexicalEntry'):
+            node.clear()
+    if len(languages) != 1:
+        raise ValueError(f'Expected one Lexicon in {path}, found {len(languages)}')
+    language = codes.get(languages[0], languages[0])
+    for _, node in ET.iterparse(path):
+        if node.tag == 'Synset':
+            key = keys[node.attrib['id']]
+            for rel in node.findall('SynsetRelation'):
+                yield 'relation', (key, rel.attrib['relType'], keys[rel.attrib['target']])
+            for tag in ('Definition', 'Example', 'ILIDefinition'):
+                for item in node.findall(tag):
+                    if item.text:
+                        yield tag, (key, 'example' if tag == 'Example' else 'definition', item.text)
+            node.clear()
+        elif node.tag == 'LexicalEntry':
+            word = node.find('Lemma').attrib['writtenForm']
+            for sense in node.findall('Sense'):
+                yield 'sense', (word, 'lexical sense', (word, language, keys[sense.attrib['synset']]))
+            node.clear()
+
+
 def wn_rows(root, source, rejected):
-    if source == 'open-english-wordnet':
-        path = one(root, 'OpenEnglishWordNet-*/**/english-wordnet-*.xml')
-        keys = {}
-        for _, node in ET.iterparse(path):
-            if node.tag == 'Synset':
-                ili = node.get('ili')
-                keys[node.attrib['id']] = ili if ili and ili != 'in' else node.attrib['id']
-            if node.tag in ('Synset', 'LexicalEntry'):
-                node.clear()
-        for _, node in ET.iterparse(path):
-            if node.tag == 'Synset':
-                key = keys[node.attrib['id']]
-                for rel in node.findall('SynsetRelation'):
-                    yield 'relation', (key, rel.attrib['relType'], keys[rel.attrib['target']])
-                for tag in ('Definition', 'Example', 'ILIDefinition'):
-                    for item in node.findall(tag):
-                        if item.text:
-                            yield tag, (key, 'example' if tag == 'Example' else 'definition', item.text)
-                node.clear()
-            elif node.tag == 'LexicalEntry':
-                word = node.find('Lemma').attrib['writtenForm']
-                for sense in node.findall('Sense'):
-                    yield 'sense', (word, 'lexical sense', (word, 'eng', keys[sense.attrib['synset']]))
-                node.clear()
+    if source in ('open-english-wordnet', 'open-multilingual-wordnet'):
+        paths = ([one(root, 'OpenEnglishWordNet-*/**/english-wordnet-*.xml')]
+                 if source == 'open-english-wordnet'
+                 else sorted(root.glob('OMW-*/omw-*/**/omw-*.xml')))
+        if not paths:
+            raise ValueError(f'No WN-LMF inputs for {source}')
+        # Only aliases explicitly listed by the ISO publisher share a language key.
+        # Preserve arbitrary tags and every codepoint of each written form.
+        codes = {alias: row[0] for row in tsv(root/'ISO639/iso-639-3.tab')
+                 if row and row[0] != 'Id' for alias in row[:4] if alias}
+        for path in paths:
+            yield from lmf_rows(path, codes)
         return
     index = {key: ili for ili, key in tsv(root / 'CILI/ili-map-pwn30.tab')}
     vocab = {}
@@ -281,7 +300,7 @@ def audit(root, source, share, query, witness=None):
     wid, = query(f"""SELECT json_agg(witness) FROM laplace_witnesses_named()
                        WHERE name=({sql_json([name])})->>0{selected}""") or []
     parser = (xml_rows if source in ('verbnet', 'verbnet-gl', 'propbank') else
-              wn_rows if source in ('open-english-wordnet', 'princeton-wordnet') else
+              wn_rows if source in ('open-english-wordnet', 'open-multilingual-wordnet', 'princeton-wordnet') else
               corpus_rows if source in ('semlink', 'brown', 'wordframenet', 'roget-thesaurus') else mapping_rows)
     rejected = {}
     fields = compare(parser(root, source, rejected), wid, query)
