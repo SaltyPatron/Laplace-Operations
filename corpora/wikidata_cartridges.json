@@ -145,6 +145,53 @@
         "Q8548"
       ],
       "closure_hops": 1
+    },
+    "chess": {
+      "description": "Chess player crosswalk (FIDE P1440 <-> Chess.com P3654 & Lichess P8976), ECO openings (P9838), PGN/FEN items (P5286/P6648), Chess Programming Wiki (P11768), and chess concepts/tactics (Q718). Also emits fide-links.json.",
+      "emit_formulas": false,
+      "emit_fide_links": true,
+      "include_all_properties": false,
+      "property_selectors": [
+        "P9838",
+        "P5286",
+        "P6648",
+        "P11768"
+      ],
+      "class_selectors": [],
+      "sparql_selectors": [
+        "?s wdt:P1440 [] . { ?s wdt:P3654 [] } UNION { ?s wdt:P8976 [] }",
+        "{ ?s wdt:P361 wd:Q718 } UNION { ?s wdt:P1269 wd:Q718 }"
+      ],
+      "seed_ids": [
+        "Q718",
+        "Q105269",
+        "Q10873124",
+        "Q190042",
+        "Q16829376",
+        "Q19831807",
+        "Q103632",
+        "Q332225",
+        "Q20819848",
+        "Q208330",
+        "Q1055911",
+        "Q208440",
+        "P1087",
+        "P1440",
+        "P1665",
+        "P2962",
+        "P3314",
+        "P3315",
+        "P3558",
+        "P3654",
+        "P5286",
+        "P6648",
+        "P8976",
+        "P9838",
+        "P11065",
+        "P11768"
+      ],
+      "closure_hops": 1,
+      "closure_properties_only": true
     }
   }
 }

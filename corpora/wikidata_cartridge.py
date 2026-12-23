@@ -16,6 +16,7 @@ Outputs under <dest>:
   - NOTICE.txt       : Wikidata CC0 1.0 attribution
 """
 import argparse
+import bz2
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import gzip
 import hashlib
@@ -32,6 +33,8 @@ SPARQL_ENDPOINT = "https://query.wikidata.org/sparql"
 API_ENDPOINT = "https://www.wikidata.org/w/api.php"
 USER_AGENT = "LaplaceCorpusBuilder/1.0 (+https://laplace.ai; wikidata-cartridge)"
 ID_RE = re.compile(r"^[PQ]\d+$")
+ID_LINE_RE = re.compile(r'"id"\s*:\s*"([PQ]\d+)"')
+FIDE_ID_RE = re.compile(r"^\d{4,12}$")
 
 NOTICE = (
     "Data derived from Wikidata (https://www.wikidata.org/), available under the "
@@ -107,12 +110,18 @@ def fetch_batch(batch: list[str]) -> dict[str, dict]:
     return entities
 
 
-def load_cache(cache_path: Path) -> dict[str, dict]:
-    cached = {}
+def load_cache(cache_path: Path, wanted: set[str] | None = None) -> dict[str, dict]:
+    cached: dict[str, dict] = {}
     if not cache_path.exists():
+        return cached
+    if wanted is not None and not wanted:
         return cached
     with cache_path.open("r", encoding="utf-8") as fh:
         for line in fh:
+            if wanted is not None:
+                m = ID_LINE_RE.search(line[:160])
+                if not m or m.group(1) not in wanted:
+                    continue
             line = line.strip()
             if not line:
                 continue
@@ -121,7 +130,7 @@ def load_cache(cache_path: Path) -> dict[str, dict]:
             except json.JSONDecodeError:
                 continue
             eid = ent.get("id")
-            if eid and ID_RE.match(eid):
+            if eid and ID_RE.match(eid) and (wanted is None or eid in wanted):
                 cached[eid] = ent
     return cached
 
@@ -151,14 +160,19 @@ def fetch_missing_entities(wanted: set[str], cached: dict[str, dict], cache_path
 
 def slice_from_dump(dump_path: Path, wanted: set[str]) -> dict[str, dict]:
     found = {}
-    opener = gzip.open if dump_path.suffix == ".gz" else open
+    if dump_path.suffix == ".gz":
+        opener = gzip.open
+    elif dump_path.suffix == ".bz2":
+        opener = bz2.open
+    else:
+        opener = open
     with opener(dump_path, "rt", encoding="utf-8") as fh:
         for raw in fh:
             line = raw.strip().rstrip(",")
             if not line or line in ("[", "]"):
                 continue
             # Fast pre-filter before JSON parse
-            m = re.search(r'"id"\s*:\s*"([PQ]\d+)"', line[:160])
+            m = ID_LINE_RE.search(line[:160])
             if not m or m.group(1) not in wanted:
                 continue
             ent = json.loads(line)
@@ -187,7 +201,7 @@ def clean_tsv(s: str) -> str:
     return " ".join(s.replace("\t", " ").replace("\r", " ").replace("\n", " ").split())
 
 
-def collect_closure_ids(entities: dict[str, dict], closure_props: set[str]) -> set[str]:
+def collect_closure_ids(entities: dict[str, dict], closure_props: set[str], *, properties_only: bool = False) -> set[str]:
     extra = set()
     for ent in entities.values():
         for prop, stmts in (ent.get("claims") or {}).items():
@@ -196,20 +210,100 @@ def collect_closure_ids(entities: dict[str, dict], closure_props: set[str]) -> s
             for st in stmts:
                 if st.get("rank") == "deprecated":
                     continue
-                ms = st.get("mainsnak") or {}
-                if prop in closure_props:
-                    dv = (ms.get("datavalue") or {}).get("value")
-                    if isinstance(dv, dict) and ID_RE.match(str(dv.get("id", ""))):
-                        extra.add(dv["id"])
+                if not properties_only:
+                    ms = st.get("mainsnak") or {}
+                    if prop in closure_props:
+                        dv = (ms.get("datavalue") or {}).get("value")
+                        if isinstance(dv, dict) and ID_RE.match(str(dv.get("id", ""))):
+                            extra.add(dv["id"])
                 for qprop, qsnaks in (st.get("qualifiers") or {}).items():
                     if ID_RE.match(qprop):
                         extra.add(qprop)
-                    if qprop in closure_props:
+                    if not properties_only and qprop in closure_props:
                         for qsnak in qsnaks:
                             qdv = (qsnak.get("datavalue") or {}).get("value")
                             if isinstance(qdv, dict) and ID_RE.match(str(qdv.get("id", ""))):
                                 extra.add(qdv["id"])
     return extra
+
+
+def _clean_online_handle(raw: str, provider: str) -> str:
+    s = raw.strip()
+    if provider == "chesscom":
+        s = re.sub(r"^https?://(?:www\.)?chess\.com/(?:member|players)/", "", s, flags=re.IGNORECASE)
+    elif provider == "lichess":
+        s = re.sub(r"^https?://(?:www\.)?lichess\.org/@/", "", s, flags=re.IGNORECASE)
+    s = s.strip().strip("/")
+    if not s or len(s) > 256 or any(ord(ch) < 32 or ord(ch) == 127 for ch in s):
+        return ""
+    if "/" in s or " " in s:
+        return ""
+    return s
+
+
+def _ordered_claim_values(ent: dict, prop: str) -> list[str]:
+    stmts = (ent.get("claims") or {}).get(prop) or []
+    preferred: list[str] = []
+    normal: list[str] = []
+    for st in stmts:
+        rank = st.get("rank", "normal")
+        if rank == "deprecated":
+            continue
+        val = snak_value_str(st.get("mainsnak") or {})
+        if not val:
+            continue
+        if rank == "preferred":
+            preferred.append(val)
+        else:
+            normal.append(val)
+    return list(dict.fromkeys(preferred + normal))
+
+
+def extract_fide_links(entities: dict[str, dict]) -> list[dict[str, str]]:
+    """Build deterministic fide-links entries from Wikidata P1440 + P3654/P8976."""
+    by_fide: dict[str, tuple[list[str], list[str]]] = {}
+    for eid in sorted(entities.keys(), key=id_sort_key):
+        ent = entities[eid]
+        fide_ids = [v.strip() for v in _ordered_claim_values(ent, "P1440") if FIDE_ID_RE.match(v.strip())]
+        if not fide_ids:
+            continue
+        chesscom = [h for v in _ordered_claim_values(ent, "P3654") if (h := _clean_online_handle(v, "chesscom"))]
+        lichess = [h for v in _ordered_claim_values(ent, "P8976") if (h := _clean_online_handle(v, "lichess"))]
+        if not chesscom and not lichess:
+            continue
+        # When an item has multiple FIDE IDs (rare), attach to the primary (preferred-first) ID.
+        fid = fide_ids[0]
+        cc_list, li_list = by_fide.setdefault(fid, ([], []))
+        for h in chesscom:
+            if h not in cc_list:
+                cc_list.append(h)
+        for h in lichess:
+            if h not in li_list:
+                li_list.append(h)
+
+    rows: list[dict[str, str]] = []
+    for fid in sorted(by_fide.keys(), key=lambda x: (int(x), x)):
+        cc_list, li_list = by_fide[fid]
+        count = max(len(cc_list), len(li_list))
+        for idx in range(count):
+            entry: dict[str, str] = {"FideId": fid}
+            if idx < len(cc_list):
+                entry["ChessCom"] = cc_list[idx]
+            if idx < len(li_list):
+                entry["Lichess"] = li_list[idx]
+            rows.append(entry)
+    return rows
+
+
+def write_fide_links_file(path: Path, links: list[dict[str, str]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = {
+        "CuratedBy": "Wikidata P1440/P3654/P8976",
+        "Links": links,
+    }
+    tmp = path.with_suffix(path.suffix + ".partial")
+    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    tmp.replace(path)
 
 
 def write_tsv(path: Path, header: list[str], rows: list[tuple[str, ...]]):
@@ -262,7 +356,16 @@ def sanitize_latex_math(tex: str) -> str:
     return s
 
 
-def project_cartridge(dest: Path, entities: dict[str, dict], *, emit_formulas: bool, spec_meta: dict, write_entities: bool = True):
+def project_cartridge(
+    dest: Path,
+    entities: dict[str, dict],
+    *,
+    emit_formulas: bool,
+    emit_fide_links: bool = False,
+    fide_links_out: Path | None = None,
+    spec_meta: dict,
+    write_entities: bool = True,
+):
     dest.mkdir(parents=True, exist_ok=True)
     ordered_ids = sorted(entities.keys(), key=id_sort_key)
 
@@ -330,6 +433,15 @@ def project_cartridge(dest: Path, entities: dict[str, dict], *, emit_formulas: b
         tmp_tex.replace(tex_path)
         files.append(tex_path)
 
+    fide_links: list[dict[str, str]] = []
+    if emit_fide_links:
+        fide_links = extract_fide_links(entities)
+        links_path = dest / "fide-links.json"
+        write_fide_links_file(links_path, fide_links)
+        files.append(links_path)
+        if fide_links_out is not None and fide_links_out.resolve() != links_path.resolve():
+            write_fide_links_file(fide_links_out, fide_links)
+
     digests = {}
     for fp in files:
         h = hashlib.sha256()
@@ -349,6 +461,7 @@ def project_cartridge(dest: Path, entities: dict[str, dict], *, emit_formulas: b
             "qualifiers": len(qualifiers),
             "deprecated": len(deprecated),
             "math_formulas": len(math_blocks),
+            "fide_links": len(fide_links),
         },
         "files": digests,
     }
@@ -356,19 +469,39 @@ def project_cartridge(dest: Path, entities: dict[str, dict], *, emit_formulas: b
     return manifest
 
 
+def parse_id_tokens(raw_items: list[str]) -> list[str]:
+    out: list[str] = []
+    for item in raw_items:
+        for tok in re.split(r"[\s,;]+", item.strip()):
+            if tok:
+                out.append(tok.upper())
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("dest", type=Path, help="Destination cartridge directory")
+    parser.add_argument("dest", nargs="?", type=Path, help="Destination cartridge directory")
+    parser.add_argument("--out", dest="out_dir", type=Path, help="Destination cartridge directory (alias for positional dest)")
     parser.add_argument("--cartridge", help="Named cartridge in wikidata_cartridges.json")
     parser.add_argument("--registry", type=Path, default=Path(__file__).with_name("wikidata_cartridges.json"))
-    parser.add_argument("--ids", nargs="*", default=[], help="Explicit Q.../P... IDs to include")
-    parser.add_argument("--fetch", action="store_true", help="Fetch seeds and entities online from Wikidata")
-    parser.add_argument("--from-dump", type=Path, help="Slice entities offline from a local Wikidata JSONL(.gz) dump")
+    parser.add_argument("--ids", nargs="*", default=[], help="Explicit Q.../P... IDs to include (comma or space separated)")
+    parser.add_argument("--fetch", "--online", dest="fetch", action="store_true", help="Fetch seeds and entities online from Wikidata")
+    parser.add_argument("--from-dump", "--dump", dest="from_dump", type=Path, help="Slice entities offline from a local Wikidata JSONL(.gz/.bz2) dump")
     parser.add_argument("--closure-hops", type=int, default=None, help="Override 1-hop closure depth (0 or 1)")
     parser.add_argument("--emit-formulas", action="store_true", help="Emit formulas.tex for math-datatype snaks")
+    parser.add_argument("--emit-fide-links", action="store_true", help="Emit fide-links.json (FIDE P1440 <-> Chess.com P3654 / Lichess P8976)")
+    parser.add_argument("--fide-links-out", type=Path, default=None, help="Optional second destination for emitted fide-links.json")
     parser.add_argument("--jobs", type=int, default=4, help="Concurrent wbgetentities fetch workers (keep polite <= 6)")
     args = parser.parse_args()
 
+    if args.dest is not None and args.out_dir is not None and args.dest.resolve() != args.out_dir.resolve():
+        parser.error(f"Conflicting destination directories: positional {args.dest} vs --out {args.out_dir}")
+    dest: Path | None = args.out_dir or args.dest
+    if dest is None:
+        parser.error("Supply a destination directory as positional dest or --out DIR")
+    args.dest = dest
+
+    explicit_ids = parse_id_tokens(args.ids)
     reg = json.loads(args.registry.read_text(encoding="utf-8"))
     closure_props = set(reg.get("closure_properties", ()))
 
@@ -377,11 +510,12 @@ def main():
             parser.error(f"Unknown cartridge {args.cartridge!r}; available: {sorted(reg['cartridges'])}")
         spec = dict(reg["cartridges"][args.cartridge])
     else:
-        if not args.ids and not (args.dest / "entities.jsonl").exists():
+        if not explicit_ids and not (args.dest / "entities.jsonl").exists():
             parser.error("Supply --cartridge NAME, --ids Q... P..., or an existing dest/entities.jsonl")
         spec = {
             "description": "Explicit ID selection",
             "emit_formulas": bool(args.emit_formulas),
+            "emit_fide_links": bool(args.emit_fide_links),
             "include_all_properties": False,
             "property_selectors": [],
             "class_selectors": [],
@@ -390,20 +524,32 @@ def main():
         }
 
     emit_formulas = bool(spec.get("emit_formulas") or args.emit_formulas)
+    emit_fide_links = bool(spec.get("emit_fide_links") or args.emit_fide_links or args.fide_links_out is not None)
     closure_hops = spec.get("closure_hops", 1) if args.closure_hops is None else args.closure_hops
+    closure_properties_only = bool(spec.get("closure_properties_only", False))
+    if "closure_properties" in spec:
+        closure_props = set(spec["closure_properties"])
     cache_path = args.dest.parent / ".cache" / "entities.jsonl"
 
     if not args.fetch and not args.from_dump:
         ent_file = args.dest / "entities.jsonl"
         if not ent_file.exists():
-            parser.error(f"{ent_file} does not exist; pass --fetch or --from-dump")
+            parser.error(f"{ent_file} does not exist; pass --fetch/--online or --from-dump/--dump")
         entities = load_cache(ent_file)
-        manifest = project_cartridge(args.dest, entities, emit_formulas=emit_formulas, spec_meta=spec, write_entities=False)
+        manifest = project_cartridge(
+            args.dest,
+            entities,
+            emit_formulas=emit_formulas,
+            emit_fide_links=emit_fide_links,
+            fide_links_out=args.fide_links_out,
+            spec_meta=spec,
+            write_entities=False,
+        )
         print(json.dumps(manifest["counts"]))
         return
 
     seeds: set[str] = set()
-    for eid in list(spec.get("seed_ids", ())) + list(args.ids):
+    for eid in list(spec.get("seed_ids", ())) + explicit_ids:
         if not ID_RE.match(eid):
             parser.error(f"Invalid Wikidata ID: {eid!r}")
         seeds.add(eid)
@@ -420,15 +566,16 @@ def main():
             seeds |= sparql_ids(raw_q, f"custom_{args.cartridge or 'ids'}_{idx}", sel_cache)
 
         print(f"Total unique seed IDs: {len(seeds)}", flush=True)
-        cached = load_cache(cache_path)
+        cached = load_cache(cache_path, wanted=seeds)
         cached = fetch_missing_entities(seeds, cached, cache_path, max(1, min(args.jobs, 6)))
         selected = {eid: cached[eid] for eid in seeds if eid in cached}
 
         for hop in range(closure_hops):
-            needed = collect_closure_ids(selected, closure_props) - selected.keys()
+            needed = collect_closure_ids(selected, closure_props, properties_only=closure_properties_only) - selected.keys()
             print(f"Closure hop {hop + 1}: {len(needed)} referenced P/Q entities", flush=True)
             if not needed:
                 break
+            cached.update(load_cache(cache_path, wanted=needed - cached.keys()))
             cached = fetch_missing_entities(needed, cached, cache_path, max(1, min(args.jobs, 6)))
             for eid in needed:
                 if eid in cached:
@@ -436,12 +583,19 @@ def main():
     else:
         selected = slice_from_dump(args.from_dump, seeds)
         for hop in range(closure_hops):
-            needed = collect_closure_ids(selected, closure_props) - selected.keys()
+            needed = collect_closure_ids(selected, closure_props, properties_only=closure_properties_only) - selected.keys()
             if not needed:
                 break
             selected.update(slice_from_dump(args.from_dump, needed))
 
-    manifest = project_cartridge(args.dest, selected, emit_formulas=emit_formulas, spec_meta=spec)
+    manifest = project_cartridge(
+        args.dest,
+        selected,
+        emit_formulas=emit_formulas,
+        emit_fide_links=emit_fide_links,
+        fide_links_out=args.fide_links_out,
+        spec_meta=spec,
+    )
     print(json.dumps(manifest["counts"]), flush=True)
 
 

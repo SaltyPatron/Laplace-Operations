@@ -47,10 +47,11 @@ Use the current task, inventor decisions and `Laplace-Operations/agents/AGENTS.m
   - `consensus(claim PK, rating, deviation, volatility, matches)` — 16 hex range partitions `consensus_0`..`consensus_f`.
 - **Indexes (`sql/operations.sql` `laplace_schema_indexes()` — created with schema before ingestion, kept live 100% of the time; `--defer-indexes` / dropping live substrate indexes for bulk loads is permanently forbidden):**
   - `entity_hilbert(hilbert, id)`, `entity_mask USING gin (mask laplace_mask_ops)`, `entity_coord USING gist (coord laplace_point4d_ops)` (serving both Euclidean `<~>` and spherical/angular `<=>` $S^3$ K-NN).
-  - `physicality_paths USING gin (path laplace_path_ops, mask laplace_mask_ops)`.
-  - `physicality_assertions USING gin (path laplace_path_ops) WHERE laplace_path_has_roles(path, 6)`.
+  - `physicality_paths USING gin (path laplace_path_ops, mask laplace_mask_ops) WITH (gin_pending_list_limit = 32768)`.
+  - `physicality_assertions USING gin (path laplace_path_ops) WITH (gin_pending_list_limit = 32768) WHERE laplace_path_has_roles(path, 6)`.
   - `attestation_witness_reg` (`CREATE UNIQUE INDEX attestation_witness_reg ON attestation (claim) INCLUDE (lineage, trust) WHERE claim = witness`).
   - `consensus_standing(laplace_confidence(rating, deviation, 2) DESC, matches DESC, claim) WHERE matches > 0`.
+  - **PG18 Retrieval & Maintenance Fast Paths (`Laplace-postgres/src/frontier_gin_counts.c`, `frontier_gin.c`, `frontier_gin_claims.c`, `enrichment_merge.c`, `attribution_sweep.c`, `attribution_forget.c`):** `count_postings` / `count_members` reuse a single persistent `IndexFetchTableData` + `TupleTableSlot` per partition scan; `lp_pg_pre_retire_obs_hubs` uses Pass-1 exact visible claim counts to cap observation GIN walks at `cap + 1 + held[1]` (retiring stopwords in ~0.1 ms with exact MVCC semantics); `enrichment_merge.c` takes `GetLatestSnapshot()` after advisory/partition locks to prevent TOCTOU races; `attribution_sweep.c` runs a single-scan zero-copy `geo_of()` Kahn topological peel with exact tier-routed `physicality` deletes, physical TID-sorted (`ItemPointerCompare`) sequential heap deletes across `attribution_sweep.c`/`attribution_forget.c`, and one-shot GIN pending-list drain on small/medium sweeps. (Never prune upward provenance scans in `lp_pg_lookup_containers` / `lp_pg_held_files_direct` by entity tier, since nested witness trunks may carry independent tier metadata.)
 - **Exported binding contract:** `Laplace-postgres/manifest/function_bindings.tsv` checked by `Laplace-postgres/tools/check-function-bindings.mjs`.
 
 ## 3. Engine Map (`Laplace-Engine/src`)
@@ -61,8 +62,8 @@ Use the current task, inventor decisions and `Laplace-Operations/agents/AGENTS.m
 | DB, SQL Contract & Maintenance | `db/`: `pg.c`, `pg_contract.c`, `pg_plan.c`, `deploy.c`, `db.c`, `db_metadata.c`, `forget.c`, `read.c`, `read_ids.c`, `read_text.c`, `claim_read.c`, `provenance.c`, `walk.c`, `reader.h` |
 | Recipes, Grammars & Ingest VM | `ingest/`: `ingest.c`, `ingest_probe.c`, `file.c`, `file_metadata.c`, `grammars.c`, `recipe.c`, `recipe_compile.c`, `recipe_decompose.c`, `recipe_says.c`, `say.c`, `structure*.c`, `record_*.c` |
 | Media, Git & Toolchain Codecs | `codecs/`: `media_image.c`, `media_audio.c`, `media_video.c`, `parquet_decoder.c`, `shapefile.c`, `git_dag.c`, `toolchain_witness.c` |
-| Forward, Firmware & OODA | `forward/` includes `engine_abi.c`, `firmware.c`, `forward.c`, `program.c`, `program_resolve.c`, `program_couple.c`, `program_orient.c`, `program_layer.c`, `program_steer.c`, `program_session.c`, `pull.c`, `pull_degrees.c`, `ooda.c` |
-| Models & Mold-a-Model | `model/` includes `model.c`, `model_ckpt.c`, `model_diff.c`, `mold.c`, `mold_query.c`, `mold_recipe.c`, `mold_spectral.c`, `gguf_writer.c`, `safetensors_writer.c` |
+| Forward, Firmware & OODA | `forward/`: `engine_abi.c` (cached resolved firmware handle), `firmware.c`, `firmware_resolve.c`, `forward.c`, `program.c`, `program_stages.h`, `program_planner.c` (deficit-driven re-entrant middleware stack + `LpStageSlice`), `program_plan.c`, `program_resolve.c` (self-information floor), `program_resolve_lang.c`, `program_couple.c`, `program_orient.c`, `program_layer.c` (`lp_program_layer_round_sliced`), `program_shape.c`, `program_follows.c`, `program_chain.c`, `program_frames_bind.c`, `program_propose.c`, `program_steer.c`, `program_select.c`, `program_realize.c`, `program_session.c`, `pull.c`, `pull_degrees.c`, `ooda.c`, `ooda_cst.c` |
+| Models & Mold-a-Model | `model/`: `model.c`, `model_ckpt.c`, `model_diff.c`, `mold.c`, `mold_query.c`, `mold_query_attr.c`, `mold_recipe.c`, `mold_spectral.c`, `mold_weights.c`, `gguf_writer.c`, `safetensors_writer.c` |
 | Chess & Syzygy | `chess/`: `chess.c`, `chess_cache.c`, `chess_pgn.c`, `chess_rules.c`, `chess_search.c`, `chess_syzygy.c`, `chess_tablebase.c` |
 
 ## 4. SDLC Verification & Anti-Fake Gate Checklist
