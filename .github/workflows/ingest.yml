@@ -29,13 +29,6 @@ on:
         description: "Repair canonical coordinates and Hilbert keys before the selected ingest; preserves content IDs and paths, incompatible with reseed"
         type: boolean
         default: false
-concurrency:
-  group: hart-server-laplace
-  cancel-in-progress: false
-env:
-  LAPLACE_HOST_LOCK_WAIT_SECONDS: ${{ vars.LAPLACE_HOST_LOCK_WAIT_SECONDS || 'wait' }}
-  LAPLACE_SRC: ${{ github.workspace }}
-  LAPLACE_CONNINFO: ""   # the database is laplace.env's, never a copy a runner kept from when it was registered
 permissions:
   contents: read
   id-token: write
@@ -50,8 +43,15 @@ jobs:
 
   ingest:
     if: ${{ !inputs.reseed }}
+    concurrency:
+      group: hart-server-laplace
+      cancel-in-progress: false
     runs-on: [self-hosted, laplace, Laplace-Operations, staging]
     timeout-minutes: 7200
+    env:
+      LAPLACE_HOST_LOCK_WAIT_SECONDS: ${{ vars.LAPLACE_HOST_LOCK_WAIT_SECONDS || 'wait' }}
+      LAPLACE_SRC: ${{ github.workspace }}
+      LAPLACE_CONNINFO: ""   # the database is laplace.env's, never a copy a runner kept from when it was registered
     steps:
       - uses: actions/checkout@v4
         with: { path: Laplace-Operations, clean: false }
