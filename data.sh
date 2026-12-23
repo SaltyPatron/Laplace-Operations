@@ -339,7 +339,7 @@ PY
     if [ -d "$recipes" ]; then echo "recipes' roots:"
       for src in "$recipes"/*/source; do
         name=$(sed -n 's/^name //p' "$src" | head -1); n=0
-        while read -r root; do r=$(eval echo "$root"); for d in $r; do [ -d "$d" ] && { printf '  %-28s %s\n' "$name" "${d#"$LAPLACE_DATA"/}"; n=1; }; done; done < <(sed -n 's/^root //p' "$src")
+        while read -r root; do r=$(set +u; eval echo "$root"); for d in $r; do [ -d "$d" ] && { printf '  %-28s %s\n' "$name" "${d#"$LAPLACE_DATA"/}"; n=1; }; done; done < <(sed -n 's/^root //p' "$src")
         [ "$n" = 1 ] || printf '  %-28s no root present\n' "$name"
       done
     fi; [ "$bad" = 0 ] ;;
