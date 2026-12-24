@@ -47,8 +47,11 @@ VARIANTS = (
     ("John gave Mary a book. What color was the book?", None, None),
     ("John gave Mary a book. Why did John give Mary the book?", None, None),
     ("John gave Mary a book. Who owned the book before?", None, None),
-    # The prior subject is preferred. Reporting the alternative and its support is assessed separately.
-    ("John met Paul. He gave Mary a book. Who gave the book?", "John", 0),
+    # Competing compatible antecedents abstain (Laplace-Engine 125c314c); unambiguous
+    # gender/number agreement resolves to the attested antecedent.
+    ("John met Paul. He gave Mary a book. Who gave the book?", None, None),
+    ("John met Mary. He gave Susan a book. Who gave Susan the book?", "John", 0),
+    ("John met Mary. She gave Susan a book. Who gave Susan the book?", "Mary", 4),
     ("John gave Mary a book. Who received the pen?", None, None),
 )
 
@@ -389,14 +392,37 @@ def verify_binding(case, step, paths):
         return False
     if paths[b["focus_claim"]]["parts"][0] != occurrences[b["focus"]]["id"]:
         return False
+    analyses_by_pred = {a["predicate_index"]: a for a in b.get("analyses", [])}
     for f in (b["premise"], b["query"]):
         pred = paths[f["predicate_claim"]]
         sense = paths[f["sense_claim"]]
         verb = occurrences[f["predicate_index"]]["id"]
+        analysis = analyses_by_pred.get(f["predicate_index"]) or {}
+        if analysis.get("stem_claim"):
+            stem = paths[analysis["stem_claim"]]
+            if len(stem["parts"]) != 2 or stem["labels"][-1] != "VERB":
+                return False
+            verb = stem["parts"][0]
         if (pred["parts"][0] != f["example"] or pred["labels"][1] != "predicate"
                 or sense["parts"][-1] != f["sense"] or sense["labels"][1] != "sense"):
             return False
-        if f.get("lemma_claim"):
+        if f.get("source_lexical_claim") or f.get("peer_lexical_claim"):
+            if not (f.get("source_lexical_claim") and f.get("peer_lexical_claim")):
+                return False
+            src = paths[f["source_lexical_claim"]]
+            peer = paths[f["peer_lexical_claim"]]
+            expected_src = verb
+            if f.get("lemma_claim"):
+                lemma = paths[f["lemma_claim"]]
+                if lemma["parts"][0] != verb or lemma["labels"][1] != "lemma":
+                    return False
+                expected_src = lemma["parts"][-1]
+            if (len(src["parts"]) != 3 or len(peer["parts"]) != 3
+                    or src["parts"][1] != peer["parts"][1]
+                    or src["parts"][0] != expected_src or peer["parts"][0] != sense["parts"][0]
+                    or src["labels"][2].split(" · ")[-1] != peer["labels"][2].split(" · ")[-1]):
+                return False
+        elif f.get("lemma_claim"):
             lemma = paths[f["lemma_claim"]]
             if lemma["parts"][::2] != [verb, sense["parts"][0]] or lemma["labels"][1] != "lemma":
                 return False
@@ -453,7 +479,10 @@ def verify_binding(case, step, paths):
             if have["index"] in matched or (not hole and have["id"] != want["id"]):
                 continue
             if p["sense"] == q["sense"]:
-                if have["slot"] != want["slot"]:
+                if have.get("post_marker") and want.get("post_marker"):
+                    if have["post_marker"] != want["post_marker"]:
+                        continue
+                elif have["slot"] != want["slot"]:
                     continue
             else:
                 a, x = roles(p, have)
@@ -462,8 +491,19 @@ def verify_binding(case, step, paths):
                     continue
                 linked |= x or y
             candidates.append(have["index"])
-        if len(candidates) != 1 or (hole and candidates[0] != b["answer_index"]):
+        if len(candidates) != 1:
             return False
+        if hole and candidates[0] != b["answer_index"]:
+            pron_id = occurrences[candidates[0]]["id"]
+            ans_id = occurrences[b["answer_index"]]["id"]
+            if b["answer_index"] >= candidates[0]:
+                return False
+            pron_feats = {paths[s["claim"]]["parts"][1] for s in strands
+                          if len(paths[s["claim"]]["parts"]) == 2 and paths[s["claim"]]["parts"][0] == pron_id}
+            ans_feats = {paths[s["claim"]]["parts"][1] for s in strands
+                         if len(paths[s["claim"]]["parts"]) == 2 and paths[s["claim"]]["parts"][0] == ans_id}
+            if not (pron_feats & ans_feats):
+                return False
         matched.add(candidates[0])
         found_focus |= hole
     return found_focus and len(matched) >= 2 and (p["sense"] == q["sense"] or linked)
