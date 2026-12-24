@@ -140,7 +140,7 @@ class CorpusEffect(unittest.TestCase):
         def query(sql):
             if "laplace_witnesses_named()" in sql:
                 return [["UD", a, None], ["UD", b, a]]
-            return ["first.conllu", "last.conllu"] if a in sql else ["index.md"]
+            return [[w, names] for w, names in ((a, ["first.conllu", "last.conllu"]), (b, ["index.md"])) if w in sql]
 
         with TemporaryDirectory() as root:
             recipes = Path(root)
