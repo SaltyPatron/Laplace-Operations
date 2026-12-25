@@ -552,7 +552,8 @@ def main():
                              *[value for key in ('role', 'work', 'data', 'command', 'configuration')
                                for value in ('--' + key, client[key])],
                              *[value for key in ('source', 'models') if key in client
-                               for value in ('--' + key, client[key])]])
+                               for value in ('--' + key, client[key])],
+                             *(['--journal-database', client['journal_database']] if 'journal_database' in client else [])])
             atomic(receipt_path / 'acceptance.json', json.dumps({'scope': 'modular MCP installed runtime', 'host': config['host'],
                 'release': str(release), 'unit': UNIT, 'runtime_user': config['runtime_user'], 'database_role': config['role'],
                 'result': 'passed', 'database_prepared_paths': prepared_paths,
