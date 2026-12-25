@@ -1,7 +1,7 @@
 # The Laplace components staging last deployed and verified, one row each: key, repository, commit.
 # laplace.yml resolves every deployment from this set (a merged component replaces only its own row) and, once the
 # deployment's tests pass, commits the set it verified here. Component CIs build against these revisions.
-native	Laplace-Native	45be46baf1a6bcd79e590a901c7b4cde31faa0f2
+native	Laplace-Native	f426482491d7373d1f5a9f7ef148e4f41609a8ee
 postgres	Laplace-postgres	6b64e54f9079da915aec745283caefc3a59cb864
 engine	Laplace-Engine	3d488ffabd7713f60dc79c22f1c1ce4741c88986
 mcp	Laplace-MCP	c1d124f141263cdaeb9d2696dad863d4cedf4982
