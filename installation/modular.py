@@ -50,10 +50,12 @@ def config_load(path):
             raise ValueError('Invalid modular identity: ' + key)
     if config['runtime_user'] in (config['operator'], config['pg_os_user'], 'root', 'laplace-runner'):
         raise ValueError('Runtime identity must be independent of operator, deployer and database administrator')
-    runs = config.get('ingest_runs')
-    if runs is not None and (not isinstance(runs, str) or not Path(runs).is_absolute() or '..' in Path(runs).parts
-                             or any(c in runs for c in '\n\r\0"')):
-        raise ValueError('Invalid modular path: ingest_runs')
+    jdb = config.get('journal_database')
+    if jdb is not None and (not isinstance(jdb, str) or not re.fullmatch(r'[a-z_][a-z0-9_-]{0,62}', jdb)):
+        raise ValueError('Invalid modular identity: journal_database')
+    jconn = config.get('journal_connection')
+    if jconn is not None and (not isinstance(jconn, str) or not jconn.strip() or any(c in jconn for c in '\n\r\0')):
+        raise ValueError('Invalid modular setting: journal_connection')
     for key in ('threads', 'build_jobs', 'connection_limit', 'batch_mb', 'http_port', 'port'):
         if type(config[key]) is not int or config[key] <= 0:
             raise ValueError('Invalid modular allocation: ' + key)

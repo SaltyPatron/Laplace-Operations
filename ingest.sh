@@ -15,8 +15,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 laplace_host_lock shared
 
 installed=0
-if [ "${1:-}" = --installed ]; then
-  shift; installed=1
+profile_mode=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --installed) installed=1; shift ;;
+    --profile) profile_mode=1; shift ;;
+    *) break ;;
+  esac
+done
+if [ "$installed" = 1 ]; then
   prefix=${LAPLACE_INSTALL_PREFIX:-/opt/laplace}
   share=$prefix/share/laplace
   export PATH="$prefix/bin:$PATH" LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -77,8 +84,18 @@ ensure_sources_data(){
 
 if [ "$installed" = 1 ]; then
   laplace_step ensure_data ensure_sources_data "$@"
-  laplace_step ingest "$prefix/bin/laplace" ingest "$@"
+  laplace_step ingest env LAPLACE_INGEST_JOURNAL=require "$prefix/bin/laplace" ingest "$@"
   laplace_step status "$prefix/bin/laplace" status
+  exit 0
+fi
+
+if [ "$profile_mode" = 0 ]; then
+  trap 'laplace_operation_finish "$?"' EXIT
+  # shellcheck disable=SC2086
+  laplace_step ensure_data ensure_sources_data ${*:-$LAPLACE_SOURCES}
+  # shellcheck disable=SC2086
+  laplace_step ingest     laplace ingest ${*:-$LAPLACE_SOURCES}
+  laplace_step status     laplace status
   exit 0
 fi
 log=$LAPLACE_WORK/logs/ingest-runs/$laplace_operation_id

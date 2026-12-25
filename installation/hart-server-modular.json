@@ -24,7 +24,7 @@
   "receipts": "/repos/work/logs/modular",
   "bind": "127.0.0.1",
   "http_port": 5188,
-  "ingest_runs": "/repos/work/agents/Laplace-Operations/logs/ingest-runs",
+  "journal_database": "laplace-app",
   "tier0": "/repos/work/tier0/tier0.bin",
   "flags": "/repos/work/tier0/tier0.flags",
   "highway": "/repos/work/tier0/tier0.highway",
@@ -38,6 +38,7 @@
   "legacy_unit": "laplace-mcp.service",
   "operator_client": {
     "role": "laplace",
+    "journal_database": "laplace-app",
     "work": "/repos/work/clients/ahart/laplace",
     "data": "/vault/Data",
     "source": "/repos/src",
