@@ -188,7 +188,9 @@ class Installation(unittest.TestCase):
 
     def test_installed_configuration_tolerates_legacy_retired_web_keys(self):
         live_path = self.directory / 'live.json'
-        legacy = dict(self.value, web_port=5193, web_path='/modular', web_origin='https://staging.hartonomous.com')
+        legacy = dict(self.value, web_port=5193, web_path='/modular', web_origin='https://staging.hartonomous.com',
+                      ingest_runs='/repos/work/logs/ingest-runs')
+        legacy.pop('journal_database', None)
         live_path.write_text(json.dumps(legacy))
         self.value['installed_config'] = str(live_path)
         config = self.load()

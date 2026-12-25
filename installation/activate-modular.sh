@@ -62,7 +62,7 @@ check_environment() {
   done < "$environment"
   while IFS='=' read -r key value; do
     case $key in
-      PATH|LANG|LAPLACE_TIER0|LAPLACE_FLAGS|LAPLACE_HIGHWAY|LAPLACE_GRAMMARS|LAPLACE_ENGINE|LAPLACE_RECIPES|LAPLACE_MANIFEST|LAPLACE_FIRMWARE) continue ;;
+      PATH|LANG|LAPLACE_TIER0|LAPLACE_FLAGS|LAPLACE_HIGHWAY|LAPLACE_GRAMMARS|LAPLACE_ENGINE|LAPLACE_RECIPES|LAPLACE_MANIFEST|LAPLACE_FIRMWARE|LAPLACE_INGEST_APP_DATABASE|LAPLACE_JOURNAL_CONNINFO) continue ;;
     esac
     [[ -n ${installed[$key]+x} && ${installed[$key]} == "$value" ]] || fail "Installed service environment differs for $key"
   done < "$expected_environment"

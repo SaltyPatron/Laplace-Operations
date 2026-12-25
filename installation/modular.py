@@ -99,7 +99,8 @@ def select_manifest():
 
 def installed_configuration(config):
     live = config_load(config['installed_config'])
-    ignored = ('source', 'operator_client', 'web_port', 'web_path', 'web_origin')
+    ignored = ('source', 'operator_client', 'web_port', 'web_path', 'web_origin',
+               'ingest_runs', 'journal_database', 'journal_connection')
     if any(config.get(key) != live.get(key) for key in config if key not in ignored):
         raise ValueError('Installation configuration changed; run setup before deployment')
     return live
@@ -438,7 +439,10 @@ def prepare(config):
         path.chmod(mode)
     sql(config, grants(config))
     pgdata = Path(config['pgdata'])
-    atomic(pgdata / 'pg_hba.modular.conf', f"local {config['database']} {config['role']} peer map=laplace_modular\nlocal all {config['role']} reject\nhost all {config['role']} 0.0.0.0/0 reject\nhost all {config['role']} ::0/0 reject\n", 0o644)
+    dbs = config['database']
+    if config.get('journal_database') and config['journal_database'] != config['database']:
+        dbs += ',' + config['journal_database']
+    atomic(pgdata / 'pg_hba.modular.conf', f"local {dbs} {config['role']} peer map=laplace_modular\nlocal all {config['role']} reject\nhost all {config['role']} 0.0.0.0/0 reject\nhost all {config['role']} ::0/0 reject\n", 0o644)
     atomic(pgdata / 'pg_ident.modular.conf', f"laplace_modular {config['runtime_user']} {config['role']}\n", 0o644)
     include_file(pgdata / 'pg_hba.conf', 'include_if_exists pg_hba.modular.conf')
     include_file(pgdata / 'pg_ident.conf', 'include_if_exists pg_ident.modular.conf')
