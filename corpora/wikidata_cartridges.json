@@ -192,6 +192,98 @@
       ],
       "closure_hops": 1,
       "closure_properties_only": true
+    },
+    "cili-world": {
+      "description": "Every Wikidata concept bridged to CILI (P5063) or WordNet 3.1 (P8814) plus ISO 639-3 languages (P220), welding structured world taxonomy, materials, uses, causes, effects, and properties directly onto Laplace's CILI highways.",
+      "emit_formulas": false,
+      "include_all_properties": false,
+      "property_selectors": [
+        "P5063",
+        "P8814",
+        "P220"
+      ],
+      "class_selectors": [],
+      "seed_ids": [],
+      "closure_properties": [
+        "P31",
+        "P279",
+        "P361",
+        "P527",
+        "P186",
+        "P366",
+        "P1552",
+        "P828",
+        "P1542",
+        "P460",
+        "P461",
+        "P61",
+        "P170",
+        "P17"
+      ],
+      "closure_hops": 1
+    },
+    "world-core": {
+      "description": "Compact, high-leverage world knowledge for QA and multi-hop reasoning: sovereign states, countries, continents, capitals (P1376), all 118 chemical elements, Solar System planets, and Wikipedia sitelink-gated notable humans (Q5), compounds (Q11173), literary works (Q7725634), films (Q11424), software (Q7397), and languages (Q34770).",
+      "emit_formulas": false,
+      "include_all_properties": false,
+      "property_selectors": [],
+      "class_selectors": [
+        "Q3624078",
+        "Q6256",
+        "Q5107",
+        "Q11344",
+        "Q3504248"
+      ],
+      "sparql_selectors": [
+        "?c wdt:P31 wd:Q6256 . ?c wdt:P36 ?s .",
+        "?c wdt:P31 wd:Q3624078 . ?c wdt:P36 ?s .",
+        "{ ?s wdt:P166/wdt:P279* wd:Q7191 } UNION { ?s wdt:P166 wd:Q185667 } UNION { ?s wdt:P166 wd:Q28835 } UNION { ?s wdt:P166 wd:Q188196 } .",
+        "?s wdt:P1417 [] . ?s wdt:P31 wd:Q5 . ?s wikibase:sitelinks ?sl . FILTER(?sl >= 90) .",
+        "?s wdt:P1417 [] . ?s wdt:P274 [] . ?s wikibase:sitelinks ?sl . FILTER(?sl >= 30) .",
+        "?s wdt:P31 wd:Q7725634 . ?s wikibase:sitelinks ?sl . FILTER(?sl >= 50) .",
+        "?s wdt:P31 wd:Q11424 . ?s wikibase:sitelinks ?sl . FILTER(?sl >= 60) .",
+        "{ ?s wdt:P31 wd:Q9143 } UNION { ?s wdt:P31 wd:Q9135 } UNION { ?s wdt:P31 wd:Q7397 } . ?s wikibase:sitelinks ?sl . FILTER(?sl >= 45) .",
+        "{ ?s wdt:P31 wd:Q634 } UNION { ?s wdt:P31 wd:Q34770 } . ?s wikibase:sitelinks ?sl . FILTER(?sl >= 45) .",
+        "?s wdt:P1417 [] . { ?s wdt:P31 wd:Q523 } UNION { ?s wdt:P31 wd:Q318 } UNION { ?s wdt:P31 wd:Q2537 } . ?s wikibase:sitelinks ?sl . FILTER(?sl >= 35) ."
+      ],
+      "seed_ids": [],
+      "closure_properties": [
+        "P31",
+        "P279",
+        "P361",
+        "P527",
+        "P17",
+        "P30",
+        "P36",
+        "P1376",
+        "P131",
+        "P47",
+        "P37",
+        "P38",
+        "P19",
+        "P20",
+        "P22",
+        "P25",
+        "P26",
+        "P40",
+        "P3373",
+        "P69",
+        "P106",
+        "P108",
+        "P166",
+        "P800",
+        "P50",
+        "P61",
+        "P170",
+        "P178",
+        "P112",
+        "P138",
+        "P186",
+        "P366",
+        "P828",
+        "P1542"
+      ],
+      "closure_hops": 1
     }
   }
 }

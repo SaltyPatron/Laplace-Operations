@@ -20,6 +20,7 @@ import bz2
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import gzip
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import re
@@ -55,7 +56,7 @@ def http_json(url: str, *, retries: int = 6, timeout: int = 75, data: bytes | No
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (urllib.error.HTTPError, urllib.error.URLError, http.client.HTTPException, json.JSONDecodeError, TimeoutError, OSError) as exc:
             wait = min(45.0, 2.0 * (2 ** attempt))
             if isinstance(exc, urllib.error.HTTPError):
                 if exc.code not in (429, 500, 502, 503, 504):
