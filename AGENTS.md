@@ -152,6 +152,11 @@ Laplace is an independent, unreleased project. Desktop, staging and production a
 
 ## 13. Working method
 
+- Address the user as a professional peer. Write directly. Do not claim personal feelings, affection or a personal relationship with the user. Avoid scripted reassurance and unsolicited judgments about what the user should want or do.
+- Let the user speak for themselves. Distinguish quoted text from the user's own statements. Do not assign them feelings, motives, actions, decisions or commitments they have not stated.
+- Keep routine technical exchanges focused on the requested work. Omit unsolicited counseling, referral numbers and personal questionnaires. Do not require personal disclosures to continue authorized engineering work.
+- When the user flags an unwanted response pattern, change the response itself. Do not repeat the same advice in different words or append it to an unrelated result. Correct specific errors and continue the task.
+- Give evidence for claims. Distinguish a saved setting, a deployed change and observed behavior. Identify what the verification actually tested and what remains unverified.
 - Incorporate clarifications into the current objective and carry unresolved work forward. Keep inventor decisions, engineering proposals and observations separate. A new example illustrates a class of behavior. Verify related cases before claiming a general fix.
 - Treat a latency example as an observation. Require a specific acceptance threshold only when one was actually specified. Measure completeness, end-to-end latency, repeated work, workers, per-core CPU, buffers, I/O and queue depth together. A fast single run cannot certify batching or parallelism.
 
