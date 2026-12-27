@@ -5,6 +5,8 @@ the result. The batch size controls transport only. No ingestion or DDL.
 """
 import argparse
 import collections
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import gzip
 import hashlib
 import json
@@ -174,13 +176,17 @@ def parser_depth(path):
     # Only persist structural measurements. Tree-sitter counts named nodes
     # and the grammar root, while the DAG folds unary edges and includes text.
     engine = os.environ["LAPLACE_ENGINE"]
-    result = subprocess.run([engine, "tree", "-n", str(2**31-1), str(path)],
+    result = subprocess.run([engine, "tree", "-s", "workspace-code", "-n", str(2**31-1), str(path)],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    selected = re.search(rb"^recipe ([^,\r\n]+), grammar ([^\r\n]+)", result.stdout, re.M)
+    details = {"source": "workspace-code", "exit": result.returncode}
+    if selected:
+        details.update(recipe=selected[1].decode(), grammar=selected[2].decode())
     pattern = re.compile(rb"^( *)(?:[^()]*?)\(([^)]+)\) \[(\d+), (\d+)\]")
     nodes = [m for line in result.stdout.splitlines() if (m := pattern.match(line))]
-    if not nodes or result.returncode:
-        return {"parsed": False, "exit": result.returncode}
-    return {"parsed": True, "printed_nodes": len(nodes), "max_depth": max(len(m[1])//2 for m in nodes),
+    if not selected or not nodes or result.returncode:
+        return {**details, "parsed": False}
+    return {**details, "parsed": True, "printed_nodes": len(nodes), "max_depth": max(len(m[1])//2 for m in nodes),
             "engine_sha256": hashlib.sha256(Path(engine).read_bytes()).hexdigest()}
 
 
@@ -228,6 +234,45 @@ def compare(db, batch, sources):
     return results
 
 
+def compare_batches(db, files, sources, previous, root, size, workers):
+    """One outstanding batch per connection. Keep the receipts in trunk order."""
+    batches = iter((start, files[start:start + size]) for start in range(0, len(files), size))
+
+    def read(connection, batch):
+        result = {key: previous[key] for _, key, *_ in batch if key in previous and
+                  previous[key]["trunk"] == root}
+        pending = [row[1] for row in batch if row[1] not in result]
+        if pending:
+            result.update(compare(connection, pending, sources))
+        return result
+
+    if workers == 1:
+        for start, batch in batches:
+            yield start, batch, read(db, batch)
+        return
+    token, = db.rows("SELECT to_json(pg_export_snapshot())")
+    if not re.fullmatch(r"[0-9a-fA-F-]+", token):
+        raise ValueError("invalid PostgreSQL snapshot identifier")
+    with ExitStack() as stack:
+        pool = [db]
+        for _ in range(1, min(workers, (len(files) + size - 1) // size)):
+            connection = stack.enter_context(Snapshot())
+            connection.rows(f"SET TRANSACTION SNAPSHOT '{token}'")
+            pool.append(connection)
+        pending = collections.deque()
+        with ThreadPoolExecutor(max_workers=len(pool)) as executor:
+            for connection in pool:
+                start, batch = next(batches)
+                pending.append((connection, start, batch, executor.submit(read, connection, batch)))
+            while pending:
+                connection, start, batch, task = pending.popleft()
+                result = task.result()
+                upcoming = next(batches, None)
+                if upcoming:
+                    pending.append((connection, *upcoming, executor.submit(read, connection, upcoming[1])))
+                yield start, batch, result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
@@ -236,9 +281,10 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--resume", type=Path, help="reuse verified hashes for this same immutable trunk and checkout")
     parser.add_argument("--batch", type=int, default=64)
+    parser.add_argument("--workers", type=int, default=1, help="database readers sharing the same snapshot")
     args = parser.parse_args()
-    if args.batch < 1:
-        parser.error("batch size must be positive")
+    if args.batch < 1 or args.workers < 1:
+        parser.error("batch size and worker count must be positive")
     sources = inventory(args.root.resolve())
     previous = {}
     if args.resume:
@@ -268,13 +314,7 @@ def main():
         print(json.dumps(dict(trunk=root, registered=root in witnesses, files=len(files), **heights)), flush=True)
         stats = collections.Counter()
         seen = set()
-        for offset in range(0, len(files), args.batch):
-            batch = files[offset:offset + args.batch]
-            result = {key: previous[key] for _, key, *_ in batch if key in previous and
-                      previous[key]["trunk"] == root}
-            pending = [row[1] for row in batch if row[1] not in result]
-            if pending:
-                result.update(compare(db, pending, sources))
+        for offset, batch, result in compare_batches(db, files, sources, previous, root, args.batch, args.workers):
             for ordinal, key, tier, mask, intact, size, count in batch:
                 item = result.get(key, dict(state="no_rendered_text"))
                 item.update(trunk=root, ordinal=ordinal, file=key, tier=tier, mask=mask,
