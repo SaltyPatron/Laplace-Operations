@@ -38,7 +38,7 @@ Laplace agent rules are loaded globally from each tool's user instruction file. 
 
 - Deep byte-level reference: skill ``laplace-invention`` (``$(Join-Path $agents 'skills\laplace-invention\SKILL.md')``).
 - Resume the current request from the loaded core and existing evidence. Recheck changed dependencies and unresolved behavior. The archived Wiki is optional historical context.
-- MCP tool definitions live in ``Laplace-MCP/native/api_mcp.c`` and JSON-RPC dispatch in ``Laplace-MCP/native/http_shell.c``.
+- Hosted MCP and code search use the IIS route in §8. For infrastructure details see ``$(Join-Path $agents 'infrastructure.md')``.
 - Edit the canonical files in ``Laplace-Operations/agents/``, then run ``agents/sync.ps1``. Never edit the deployed copies.
 "@
 
