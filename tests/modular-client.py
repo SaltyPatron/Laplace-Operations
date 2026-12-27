@@ -283,6 +283,13 @@ class ClientInputs(unittest.TestCase):
         self.assertIn("dbname='selected'", child['LAPLACE_CONNINFO'])
         self.assertEqual(child['LAPLACE_ENGINE'], str(executable))
 
+    def test_explicit_database_pool_size_reaches_native_without_switching_database(self):
+        with patch.dict(os.environ, {'LAPLACE_DB_POOL_SIZE': '37', 'LAPLACE_CONNINFO': 'wrong database'}):
+            _, environment, _ = self.select()
+            child = client.process_environment(environment)
+        self.assertEqual(child['LAPLACE_DB_POOL_SIZE'], '37')
+        self.assertIn("dbname='selected'", child['LAPLACE_CONNINFO'])
+
     def test_relative_and_ambiguous_input_roots_are_rejected(self):
         for value in ('relative/path', str(self.root / '..' / 'escape'), str(self.root) + '\nextra'):
             with self.subTest(value=value):
