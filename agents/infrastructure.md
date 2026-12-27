@@ -27,6 +27,9 @@ Some clients also register `laplace-code` at `/modular/mcp`. This is a separate 
 
 ## Delivery, continuity and recovery
 
+- On hart-server, Operations publishes a versioned modular package through `/hosting/laplace/modular/current`. Check `readlink -f /hosting/laplace/modular/current` and `/hosting/laplace/modular/current/bin/laplace --where`. Compare the resolved release, recipes, firmware, database and ROM fingerprint with `/opt/laplace/bin/laplace --where` when investigating differing results. Both installations can point to the same substrate while running different readers or decomposers.
+- Verify each surface separately. The Operations lock identifies staged components. For the product inspect the deployed app revision and its delivery run. For a hosted request inspect the selected upstream and runtime. For PostgreSQL check the bound module in `pg_proc.probin`. A change in one of these can leave the other three unchanged.
+
 - Operations pins component revisions in `components.lock.tsv`. Product delivery builds on hart-server and transfers a verified archive to hart-prod. Cloud qualification is selected separately by `qualify_cloud`. See the workflows in §12. Compare the running service and database with the release actually installed.
 - `cloud/installation.json` declares the GCP project, instance and zone. `cloud/operator.ps1`, `cloud/lease.sh` and `cloud/idle-stop.py` govern VM lifecycle. `secrets/application-runtime-installation.json` declares application placement. Never copy credential material into this guide.
 - `acceptance/cloud-off-serving.ps1 -InspectFallback` checks whether production uses hart-server without changing VM power. `acceptance/serving_route.py` compares configuration, API readiness, active client sockets, PostgreSQL sessions and the database fingerprint. Full cloud-off acceptance also requires a stopped VM and checks the public API and MCP.
