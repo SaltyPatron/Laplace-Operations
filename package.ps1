@@ -20,7 +20,12 @@ if ($LASTEXITCODE -or -not $key) { throw "Cannot identify package inputs in $Pac
 $contract = ($key -split '-')[-1]
 $packages = Join-Path $env:LAPLACE_BUILD "packages\$PackageName"; $prefix = Join-Path $packages $key
 if (-not (Get-ChildItem (Join-Path $prefix 'lib\cmake\*\*Config.cmake') -ErrorAction SilentlyContinue)) {
-    $build = Join-Path (Join-Path $env:LAPLACE_BUILD (Split-Path $PackageSource -Leaf)) 'package'; $mark = Join-Path $build '.contract'
+    # A CMake build tree belongs to one absolute source directory. Worktrees
+    # with the same leaf name must never reconfigure each other's Ninja files.
+    $sourceKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+        [Text.Encoding]::UTF8.GetBytes($PackageSource.ToLowerInvariant())))
+    $build = Join-Path $env:LAPLACE_BUILD "package-builds\$PackageName\$sourceKey"
+    $mark = Join-Path $build '.contract'
     $fresh = @()
     if (-not (Test-Path -LiteralPath $mark) -or (Get-Content -LiteralPath $mark -Raw) -ne $contract) { $fresh = @('--fresh') }
     & cmake.exe @fresh -S $PackageSource -B $build -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$PSScriptRoot\toolchain\laplace.cmake" "-DLAPLACE_MATH=$env:LAPLACE_MATH" -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DLAPLACE_OPERATIONS=$PSScriptRoot" @($PackageSettings | ForEach-Object { "-D$_" }) | Write-Host

@@ -231,7 +231,8 @@ def process_environment(environment):
     # Code-search settings configure what code_search reads and how far it walks, not the
     # selected Engine or database. Keep the MCP host's explicit search settings.
     inherited = {k: v for k, v in os.environ.items()
-                 if not k.startswith('LAPLACE_') or k.startswith('LAPLACE_CODE_')}
+                 if not k.startswith('LAPLACE_') or k.startswith('LAPLACE_CODE_')
+                 or k == 'LAPLACE_DB_POOL_SIZE'}
     if environment.get('LAPLACE_DATABASE_AUTHENTICATION') == 'sspi':
         inherited = {k: v for k, v in inherited.items() if not k.upper().startswith('PG')}
     # Intel's explicit affinity selection takes precedence; do not also request
