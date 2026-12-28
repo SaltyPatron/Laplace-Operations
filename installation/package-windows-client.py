@@ -286,6 +286,18 @@ def pdfium_inputs(config):
     return files
 
 
+def grammar_directories(config, store, shared_build):
+    """Reuse parser sources and compiled DLL receipts across client build trees."""
+    if not shared_build:
+        root = Path(config['mcp_build'] if config.get('mcp') else config['build']) / 'grammars'
+        return root, root / 'runtime'
+    root = Path(shared_build) / 'deps/grammars'
+    # The caller holds store_lock through compilation and packaging. Separate
+    # stores have independent locks and must never overwrite each other's DLLs.
+    identity = os.path.normcase(str(Path(store).resolve())).encode('utf-8')
+    return root, root / ('client-' + hashlib.sha256(identity).hexdigest())
+
+
 def reusable_release(config, revisions, grammars=None):
     """Reuse only an intact release whose current build/resource inputs match.
 
@@ -414,18 +426,14 @@ def main():
             raise ValueError('Client sources changed while building the runtime')
         grammar_source = Path(config['grammars'])
         # The shared grammar directory can be mapped by long-running readers.
-        # Build authored replacements in the package build tree, and overlay
+        # Build authored replacements outside the live grammar directory, and overlay
         # only the current builder inventory on the external dependencies.
         staged = None
         definitions = Path(config['engine']) / 'recipes/formats/grammars'
         if definitions.is_dir():
             print('Packaging: verifying Engine grammars and PDFium...', flush=True)
             builder = Path(__file__).resolve().parent / 'build-grammars.ps1'
-            # Share the declared build root's generated parser cache with setup.ps1 and build.ps1
-            # so large SQL parsers are not regenerated separately per packaging target.
-            shared_build = os.environ.get('LAPLACE_BUILD')
-            grammar_build = Path(shared_build) / 'deps/grammars' if shared_build else Path(config['mcp_build'] if has_mcp else config['build']) / 'grammars'
-            staged = Path(config['mcp_build'] if has_mcp else config['build']) / 'grammars/runtime'
+            grammar_build, staged = grammar_directories(config, STORE, os.environ.get('LAPLACE_BUILD'))
             build_run(['pwsh', '-NoProfile', '-File', str(builder), '-Source', str(definitions),
                        '-Output', str(staged), '-BuildDirectory', str(grammar_build),
                        *(['-Force'] if args.force else [])])

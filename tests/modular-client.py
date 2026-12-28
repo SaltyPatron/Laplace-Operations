@@ -407,6 +407,18 @@ class PackageReuse(unittest.TestCase):
         self.assertFalse(any(config['build'] in command for command in commands))
         self.assertEqual(binaries['bin/laplace.exe'], engine / 'bin/laplace.exe')
 
+    def test_grammar_receipts_follow_the_serialized_store(self):
+        paths = self.package.grammar_directories
+        store = self.root / 'artifacts'
+        shared = self.root / 'shared'
+        first = paths(self.config, store, shared)
+        other = dict(self.config, build=str(self.root / 'other'), mcp='mcp',
+                     mcp_build=str(self.root / 'other-mcp'))
+        self.assertEqual(first, paths(other, store, shared))
+        self.assertEqual(first[0], shared / 'deps/grammars')
+        self.assertNotEqual(first[1], paths(other, self.root / 'other-store', shared)[1])
+        self.assertEqual(paths(other, store, None)[1], self.root / 'other-mcp/grammars/runtime')
+
     def test_staged_grammar_selection_and_release_identity(self):
         prepared, built = self.root / 'grammars', self.root / 'built'
         built.mkdir()
