@@ -24,7 +24,13 @@ runs:
         LAPLACE_HOST_LOCK_WAIT_SECONDS: ${{ env.LAPLACE_HOST_LOCK_WAIT_SECONDS || '120' }}
       run: |
         arguments=("$STORAGE_OPERATION")
-        if [[ "$STORAGE_OPERATION" == clean ]]; then arguments+=(--if-idle); fi
+        # The delivery owner must finish under the existing host and work
+        # locks. Deferral leaves the site claimed through production review,
+        # blocking unrelated staging jobs long after the bundle was sealed.
+        # Background collection has no claim to release and can still defer.
+        if [[ "$STORAGE_OPERATION" == clean && "$STORAGE_FINISH_JOB" != true ]]; then
+          arguments+=(--if-idle)
+        fi
         if [[ "$STORAGE_FINISH_JOB" == true ]]; then arguments+=(--finish-job); fi
         if [[ -n "$STORAGE_RECEIPT" ]]; then arguments+=(--receipt "$STORAGE_RECEIPT"); fi
         bash "$GITHUB_ACTION_PATH/../storage.sh" "${arguments[@]}"
