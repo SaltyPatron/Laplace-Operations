@@ -6,7 +6,9 @@ activity. Nested SQL (including SPI) is reported separately when tracking is set
 Parent timings already include nested work. Use --functions for backend C and SQL
 function calls that have no separate statement ID. Function counters span the
 database, including other roles with tracking enabled. Inlined functions do not
-produce function calls. No statistics are reset. The exit status
+produce function calls. Pending GIN pages are sampled outside the counter interval.
+The reader's session setting cannot establish another connection's writer setting.
+No statistics are reset. The exit status
 reflects the grounding checks. Timings are measurements, without a pass/fail cutoff.
 """
 import argparse
@@ -43,6 +45,26 @@ SELECT json_build_object('reset', stats_reset, 'dealloc', dealloc, 'ts', clock_t
       AND userid=current_user::regrole AND calls>0 AND query NOT ILIKE '%pg_stat_statements%'))
 FROM @schema@.pg_stat_statements_info
 """
+
+GIN_STATE = """
+SELECT json_build_object('ts', clock_timestamp(), 'block_bytes', current_setting('block_size')::int,
+  'reader_limit_bytes', pg_size_bytes(current_setting('gin_pending_list_limit')),
+  'indexes', json_object_agg(i.relname, json_build_object(
+    'pending_pages', g.pending_pages,
+    'override_bytes', (SELECT option_value::bigint*1024 FROM pg_options_to_table(i.reloptions)
+                       WHERE option_name='gin_pending_list_limit'))))
+FROM laplace_pending_gin_indexes(
+    ARRAY(SELECT inhrelid FROM pg_inherits WHERE inhparent='physicality'::regclass), 0) g
+JOIN pg_class i ON i.oid=g.indexrelid
+"""
+
+
+def gin_state(query):
+    state = query(GIN_STATE)
+    if not state["indexes"]:
+        raise ValueError("No physicality GIN indexes visible to the reader")
+    state["pending_pages"] = sum(i["pending_pages"] for i in state["indexes"].values())
+    return state
 
 
 def snapshot_sql(query):
@@ -116,11 +138,13 @@ def main():
     success = True
     for index in args.case:
         prompt, expected = CASES[index-1]
+        gin_before = gin_state(query)
         before = query(snapshot)
         start = time.perf_counter_ns()
         case, = probe(engine, env, conn, [(prompt, None, None)], None)
         elapsed_ms = (time.perf_counter_ns() - start) / 1e6
         after = query(snapshot)
+        gin_after = gin_state(query)
         delta = changes(before, after)
         routines = function_changes(before, after) if args.functions else None
         if args.functions and not routines and case["work"]["db_probes"]:
@@ -133,6 +157,7 @@ def main():
         print(json.dumps(dict(index=index, prompt=prompt, text=case["text"], disposition=case["disposition"],
                               work=case["work"], elapsed_ms=elapsed_ms, grounded_check=passed,
                               start=before["ts"], end=after["ts"],
+                              gin_before=gin_before, gin_after=gin_after,
                               tracking=after["track"], database_functions=routines,
                               statements=[row for row in delta if row["toplevel"]],
                               nested_statements=[row for row in delta if not row["toplevel"]])), flush=True)

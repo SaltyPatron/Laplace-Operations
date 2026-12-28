@@ -9,6 +9,9 @@ def main():
     args = SimpleNamespace(host=None, reader=None, candidate=None, release_root=None)
     _, _, _, env, _, query, _ = audit["verified_target"](args)
     env["PGOPTIONS"] += " -c track_functions=all"
+    indexes = audit["gin_state"](query)["indexes"]
+    if any(i["pending_pages"] < 0 for i in indexes.values()):
+        raise RuntimeError("Negative GIN pending-page count")
     snapshot = audit["snapshot_sql"](query)
     before = query(snapshot)
     if before["track"] != "all":

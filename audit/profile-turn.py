@@ -165,9 +165,17 @@ def main():
     mode.add_argument("--engine", type=Path, help="Packaged native executable")
     mode.add_argument("--managed-cli", type=Path, help="Managed CLI DLL for a read-only walk")
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--events", type=Path,
+                        help="Also retain the native JSONL receipt, including prompt and evidence, for this run")
+    parser.add_argument("--watch-ids", help="Comma-separated native handles to follow in --events")
     parser.add_argument("--seed", type=int, help="Native turn seed (default 1)")
     parser.add_argument("prompt")
     args = parser.parse_args()
+    if args.events and (args.managed_cli or args.events.resolve() == args.output.resolve()):
+        parser.error("--events needs a separate file and a native turn")
+    if args.watch_ids is not None and (not args.events or not re.fullmatch(
+            r"[0-9a-fA-F]{32}(?:,[0-9a-fA-F]{32})*", args.watch_ids)):
+        parser.error("--watch-ids needs --events and comma-separated 128-bit hex handles")
     env = os.environ.copy()
     installed = shutil.which("laplace")
     if args.managed_cli and not installed:
@@ -198,13 +206,22 @@ def main():
         command = ["dotnet", args.managed_cli.resolve(strict=True), "walk", args.prompt]
     else:
         args.seed = args.seed if args.seed is not None else 1
+        watch = ["--watch-ids", args.watch_ids] if args.watch_ids else []
         command = [binary, "turn", "--read", "--times", "--receipt-stdout",
-                   "--seed", str(args.seed), "--", args.prompt]
+                   "--seed", str(args.seed), *watch, "--", args.prompt]
     start = time.perf_counter()
     run = subprocess.run(command, env=env, stdin=subprocess.DEVNULL,
                          capture_output=True, text=True, encoding="utf-8", errors="replace")
     elapsed = round((time.perf_counter() - start) * 1000, 3)
+    if args.events:
+        args.events.write_text("".join(line + "\n" for line in run.stdout.splitlines()
+                                       if line.startswith('{"event":')), encoding="utf-8")
     report = analyze(run.stdout, run.stderr, managed=bool(args.managed_cli))
+    if args.watch_ids:
+        expected = sorted(args.watch_ids.lower().split(","))
+        watches = [json.loads(line) for line in run.stdout.splitlines() if line.startswith('{"event":"watch"')]
+        if not watches or any(sorted(e["id"] for e in event["entries"]) != expected for event in watches):
+            report["incomplete"].append("Missing or incomplete watch receipt")
     report["target"] = {key: target[key] for key in ("database_host", "database")}
     if args.managed_cli:
         report["target"].update(managed_cli=str(command[1]), source="client configuration")
