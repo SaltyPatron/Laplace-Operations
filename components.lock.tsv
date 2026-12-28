@@ -3,7 +3,7 @@
 # deployment's tests pass, commits the set it verified here. Component CIs build against these revisions.
 native	Laplace-Native	575c1004ca408d30d4a2aa82c9985790f2a972d7
 postgres	Laplace-postgres	64d1370a0685abc40dfb1b0ee842decedc05b825
-engine	Laplace-Engine	779b09abbf90179f8c9591cc23f11ddcabf76610
+engine	Laplace-Engine	ffa9aca793cf408f6f3e661837567622d5b8495d
 mcp	Laplace-MCP	481742d8aa2c52cad4d79d1bda3562d0c75ab4b7
 uci	Laplace-UCI	0902b4222db8472a104c0594120f082d17358382
 salty_suite	Salty-Suite	aaaa25c8b52eb990e6d0f1e32f53815d913660eb
