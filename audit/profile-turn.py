@@ -71,6 +71,9 @@ def summarize(probes):
                               heap_fetches=op["heap_fetches"])
             elif kind == "excluded":
                 totals.update(excluded_projections=op["projections"])
+                # Older extension receipts expose the predicate count only.
+                if "decoded" in op:
+                    totals.update(decoded_paths=op["decoded"], decoded_vertices=op["vertices"])
     return {key: round(value, 3) for key, value in totals.items()}
 
 
@@ -213,12 +216,12 @@ def main():
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(report["target"]["database_host"], report["target"]["database"],
           report["decision"].get("disposition"), elapsed, "ms including startup")
-    print("   ms   calls   empty   empty ms      rows   nominations   heap visits   key bitmap keys   contract")
+    print("   ms   calls   empty   empty ms      rows   nominations   heap visits   full decodes   bitmap keys   contract")
     for name, row in sorted(report["contracts"].items(), key=lambda item: -item[1]["elapsed_ms"]):
         print(f"{row['elapsed_ms']:7.2f} {row['calls']:5d} {row['empty']:7d}"
               f" {row.get('empty_ms', 0):10.2f} {row['rows']:9d}"
               f" {row.get('pg_postings', 0):13d} {row.get('pg_heap_visited', 0):13d}"
-              f" {row.get('bitmap_keys', 0):17d}   {name}")
+              f" {row.get('decoded_paths', '-'):>14} {row.get('bitmap_keys', 0):13d}   {name}")
     for issue in report["incomplete"]:
         print(issue, file=sys.stderr)
     return 1 if report["incomplete"] else 0
