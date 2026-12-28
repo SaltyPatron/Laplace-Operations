@@ -78,6 +78,10 @@ if($selected.Contains('postgres')){
     $steps+=@{name='Build and install Laplace PostgreSQL extension';script="$operations/build.ps1";arguments=@('install','-ExtensionOnly');inputs=$packageInputs+@('Laplace-Native','Laplace-postgres','Laplace-Operations:build.ps1','Laplace-Operations:native-package.ps1')}
     $steps+=@{name='Reset PostgreSQL extension paths and rebind functions';script="$PSScriptRoot/Reset-PgExtensionPaths.ps1";arguments=@();inputs=$opsEnv+@('Laplace-Native','Laplace-postgres','Laplace-Operations:installation/Reset-PgExtensionPaths.ps1',"Laplace-Operations:$hostOperator")}
 }
+if($selected.Contains('modular')){
+    $arguments=@('-Installation',$ModularInstallation,'-ConfigureDatabase');if($Force){$arguments+='-Force'}
+    $steps+=@{name='Package modular Native, Engine and MCP; update installed client';script="$PSScriptRoot/install-windows-client.ps1";arguments=$arguments;selection='modular';inputs=$clientInputs+@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:installation/install-windows-client.ps1','Laplace-Operations:installation/package-windows-client.py','Laplace-Operations:installation/install-client.py','Laplace-Operations:installation/storage.ps1','Laplace-Operations:installation/desktop-clients.ps1')}
+}
 if($mono.Count){
     if($Package){
         $steps+=@{name='Activate verified prepared IIS package';script="$source/deploy/windows/Publish-IisRuntime.ps1";arguments=@('-Package',$Package)}
@@ -86,10 +90,6 @@ if($mono.Count){
         if($Force){$arguments+='-Force'}
         $steps+=@{name='Build selected components, compose and activate IIS';script="$source/deploy/windows/Build-IisPackage.ps1";arguments=$arguments;component_receipt=$true;selection='iis';inputs=$clientInputs+@('Laplace:app','Laplace:db','Laplace:web','Laplace:deploy/windows','Laplace:scripts/windows-components.py','Laplace:scripts/documentation.py','Laplace:scripts/web-artifact.py','Laplace:.github/actions/documentation/action.yml','Laplace-Native','Laplace-postgres','Laplace-Engine')}
     }
-}
-if($selected.Contains('modular')){
-    $arguments=@('-Installation',$ModularInstallation,'-ConfigureDatabase');if($Force){$arguments+='-Force'}
-    $steps+=@{name='Package modular Native, Engine and MCP; update installed client';script="$PSScriptRoot/install-windows-client.ps1";arguments=$arguments;selection='modular';inputs=$clientInputs+@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:installation/install-windows-client.ps1','Laplace-Operations:installation/package-windows-client.py','Laplace-Operations:installation/install-client.py','Laplace-Operations:installation/storage.ps1','Laplace-Operations:installation/desktop-clients.ps1')}
 }
 if($selected.Contains('modular')){
     # Fingerprint the same schema selected by -SourcePath, independently of the native package.
@@ -129,6 +129,7 @@ if ($Plan) {
 # verification has no declared inputs and always runs, so a skipped step's output is still checked.
 function Get-StepDigest($step) {
     $parts = [Collections.Generic.List[string]]::new()
+    if ($step.selection -eq 'iis') { $parts.Add("native-reader=$env:LAPLACE_IIS_READER") }
     $parts.Add("step=$($step.name)"); $parts.Add("arguments=$($step.arguments -join "`u{1f}")")
     foreach ($declared in $step.inputs) {
         $repo, $relative = $declared -split ':', 2
@@ -165,6 +166,10 @@ function Get-StepSelection([string]$Name) {
         $webConfig = Join-Path $web 'web.config'
         [xml]$xml = Get-Content -LiteralPath $webConfig -Raw -ErrorAction Stop
         $worker = $xml.configuration.'system.webServer'.aspNetCore
+        $reader = @($worker.environmentVariables.environmentVariable | Where-Object name -eq 'LAPLACE_MCP_EXE')
+        if ($env:LAPLACE_IIS_READER -and ($reader.Count -ne 1 -or $reader[0].value -ine $env:LAPLACE_IIS_READER)) {
+            throw 'IIS native reader differs from the selected modular package'
+        }
         $runtime = @($worker.environmentVariables.environmentVariable | Where-Object name -eq 'LAPLACE_CONFIG')
         if ($runtime.Count -ne 1 -or $worker.processPath -ine ".\releases\$($active.revision)\Laplace.Endpoints.OpenAICompat.exe") {
             throw 'IIS worker selection differs from active.json'
@@ -251,6 +256,10 @@ try {
     $receiptPath = Join-Path $run 'receipt.json'
     for ($i=0; $i -lt $steps.Count; $i++) {
         $step = $steps[$i]
+        if ($step.selection -eq 'iis' -or $step.script -like '*/Publish-IisRuntime.ps1') {
+            $client = Get-DesktopClientDeclaration $ModularInstallation
+            if ($client.mcp) { $env:LAPLACE_IIS_READER = Get-DesktopReaderBinary $client }
+        }
         $log = Join-Path $run ('{0:D2}.log' -f ($i+1))
         $record = [ordered]@{name=$step.name; status='running'; started_utc=[DateTime]::UtcNow.ToString('o'); log=$log; exit_code=$null}
         $result.steps += $record

@@ -9,8 +9,60 @@ function Get-DesktopClientDeclaration([string]$Path) {
     $declaration
 }
 
-function Get-DesktopServiceReaders {
-    return @()
+function Get-DesktopReaderBinary($Declaration,[string]$Revision) {
+    $release=if($Revision){
+        if ($Revision -cnotmatch '^[a-f0-9]{64}$') {throw 'Unexpected modular reader revision'}
+        Join-Path $Declaration.prefix "releases/$Revision"
+    }else{
+        (Get-Content $Declaration.installed_config -Raw|ConvertFrom-Json).release
+    }
+    $release=[IO.Path]::GetFullPath($release)
+    if([IO.Path]::GetDirectoryName($release) -ine [IO.Path]::GetFullPath((Join-Path $Declaration.prefix 'releases'))){
+        throw 'Invalid modular reader directory'
+    }
+    $package=Get-Content (Join-Path $release 'package.json') -Raw|ConvertFrom-Json
+    if($package.schema -cne 'laplace.modular-package/v1'){throw 'Invalid modular reader package'}
+    foreach($name in 'bin/lpm.exe','bin/lpm.dll'){
+        if((Get-FileHash (Join-Path $release $name) -Algorithm SHA256).Hash -ine $package.files.$name){
+            throw "Reader binary differs from the selected package: $name"
+        }
+    }
+    return Join-Path $release 'bin/lpm.exe'
+}
+
+function Get-DesktopServiceReaders($Declaration) {
+    if(!$env:LAPLACE_DESKTOP_MCP_KEY -or $Declaration.host -ine 'HART-DESKTOP'){return @()}
+    $uri='https://dev.hartonomous.com/mcp'
+    $headers=@{Authorization="Bearer $env:LAPLACE_DESKTOP_MCP_KEY";Accept='application/json, text/event-stream'}
+    $request=@{Uri=$uri;Headers=$headers;MaximumRedirection=0;ContentType='application/json';Method='Post'}
+    try{
+        $init=@{jsonrpc='2.0';id=1;method='initialize';params=@{protocolVersion='2025-06-18';capabilities=@{};
+                clientInfo=@{name='laplace-ops';version='1'}}}
+        $response=Invoke-WebRequest @request -Body ($init|ConvertTo-Json -Depth 5)
+        $session=[string]($response.Headers['Mcp-Session-Id']|Select-Object -First 1)
+        if(!$session){throw 'MCP session not established'}
+        $headers['Mcp-Session-Id']=$session
+        $null=Invoke-RestMethod @request -Body '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+        $reply=Invoke-RestMethod @request -Body '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mcp_runtime","arguments":{}}}'
+        if($reply.error -or $reply.result.isError){throw 'IIS runtime identity unavailable'}
+        $runtime=$reply.result.content[0].text|ConvertFrom-Json
+        if($runtime.machine -ine $Declaration.host -or [IO.Path]::GetFileName($runtime.binary) -ine 'w3wp.exe'){
+            throw 'MCP did not reach the declared IIS host'
+        }
+        foreach($reader in $runtime.service_readers){
+            if(!$reader.release -or $reader.parent_pid -ne $runtime.process_id){continue}
+            $exe=Get-DesktopReaderBinary $Declaration $reader.release
+            if((Get-FileHash $exe -Algorithm SHA256).Hash -ine $reader.executable_sha256){continue}
+            [pscustomobject]@{pid=[int]$reader.pid;parent_pid=[int]$reader.parent_pid;started_utc=$reader.started_utc
+                executable_sha256=$reader.executable_sha256;release=Split-Path (Split-Path $exe);source='verified-iis-health'}
+        }
+    }catch{Write-Warning "IIS reader identity unavailable: $($_.Exception.Message)"}
+    finally{
+        if($headers['Mcp-Session-Id']){
+            $request.Method='Delete'
+            try{$null=Invoke-WebRequest @request}catch{Write-Warning 'MCP inventory session did not close cleanly'}
+        }
+    }
 }
 
 function Get-DesktopClientState {
@@ -27,7 +79,12 @@ function Get-DesktopClientState {
     $package=Get-Content -LiteralPath (Join-Path $selected 'package.json') -Raw | ConvertFrom-Json
     if ($package.schema -ne 'laplace.modular-package/v1') { throw 'Selected release is not a modular package.' }
     if (-not $PSBoundParameters.ContainsKey('Processes')) { $Processes=@(Get-CimInstance Win32_Process -ErrorAction Stop) }
-    if (-not $PSBoundParameters.ContainsKey('ServiceReaders')) { $ServiceReaders=@(Get-DesktopServiceReaders) }
+    if (-not $PSBoundParameters.ContainsKey('ServiceReaders')) {
+        $ServiceReaders=@()
+        if (!$PSBoundParameters.ContainsKey('Processes') -and @($Processes | Where-Object {$_.Name -ieq 'lpm.exe' -and !$_.ExecutablePath}).Count) {
+            $ServiceReaders=@(Get-DesktopServiceReaders $Declaration)
+        }
+    }
     $byId=@{}; foreach ($process in $Processes) { $byId[[int]$process.ProcessId]=$process }
     $running=@(); $unobservable=@();$services=@()
     foreach ($process in $Processes) {
