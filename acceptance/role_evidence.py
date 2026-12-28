@@ -520,7 +520,8 @@ def read_claims(query, cases, witnesses=None):
         for step in case.get("trace", []):
             a = step.get("inference")
             if a and a.get("kind") == "class_activity":
-                ids.update(v for k,v in a.items() if k not in ("kind","subject","predicate","object"))
+                ids.update(v for k,v in a.items() if k not in
+                           ("kind","subject","predicate","object","classifier","marker","classifier_concept"))
                 ids.add(case["occurrences"][a["predicate"]].get("role_claim"))
         if b and "answer_index" in b:
             for f in (b["premise"], b["query"]):
@@ -665,6 +666,23 @@ def verify_activity(case, step, paths):
         source, up, broad = triple(a["subtype"])
         if (source, broad, parent) != (desc, genus, subject):
             return False
+        classifier_keys = {"classifier", "marker", "classifier_entry", "classifier_sense",
+                           "classifier_concept", "marker_role"}
+        if classifier_keys.intersection(a):
+            if not classifier_keys.issubset(a):
+                return False
+            modifier, marker = a["classifier"], a["marker"]
+            if not (0 <= modifier < marker < i and
+                    occ[modifier]["sentence"] == occ[marker]["sentence"] == occ[i]["sentence"]):
+                return False
+            if sense(a["classifier_entry"], a["classifier_sense"]) != (
+                    occ[modifier]["id"], rel, lang, a["classifier_concept"]):
+                return False
+            role = a["marker_role"]
+            if (role != occ[marker]["role_claim"] or not paths[role]["positive"] or
+                    not paths[role]["testimony"] or paths[role]["labels"][1] != "ADP" or
+                    parts(role) != [occ[marker]["id"], occ[marker]["role_id"]]):
+                return False
         word, obrel, oblang, specific = sense(a["object_entry"], a["object_sense"])
         general, catrel, catlang, category = sense(a["category_entry"], a["category_sense"])
         if (word, obrel, oblang) != (obj, rel, lang) or (general, catrel, catlang) != (tokens[-1], rel, lang):

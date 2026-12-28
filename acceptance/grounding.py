@@ -27,6 +27,8 @@ CASES = (
     ("What type of thunderstorms produce clouds?", ()),
     ("Which clouds produce thunderstorms?", "cumulonimbus"),
     ("What type of clouds bring thunderstorms?", "cumulonimbus"),
+    ("What kind of clouds produce thunderstorms?", "cumulonimbus"),
+    ("What color of clouds produce thunderstorms?", ()),
 )
 
 

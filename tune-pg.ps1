@@ -261,6 +261,8 @@ function TuneMBs([int64]$kb) { "$(TuneDiv $kb 1024)MB" }
 
 # Every setting, from the plan. The reasons are tune-pg.sh's.
 function TuneDeclared {
+    $ginLimit = (Get-Content -LiteralPath "$PSScriptRoot/installation/gin-pending-list-limit" -Raw -ErrorAction Stop).Trim()
+    if ($ginLimit -cnotmatch '^[1-9][0-9]*MB$') { throw 'Invalid GIN pending list policy' }
     $logs = (Join-Path $env:LAPLACE_PGDATA 'log') -replace '\\', '/'
     # the libraries loaded at start: each declared one only when its DLL is in the server's library directory or one of
     # LAPLACE_PG_LIBDIRS, since a name the server cannot load stops it at its next start; a missing one is said
@@ -287,6 +289,9 @@ function TuneDeclared {
                 $s['log_checkpoints'] = 'on'
             }
         }
+        # The substrate's index policy belongs to the installation, including
+        # when the general machine plan comes from Salty-Suite.
+        $s['gin_pending_list_limit'] = $ginLimit
         return $s
     }
     $p = TunePlan
@@ -332,7 +337,7 @@ function TuneDeclared {
         max_parallel_maintenance_workers = "$($p.gather)"
         jit                              = 'off'
         enable_parallel_append           = 'on'
-        gin_pending_list_limit           = '4MB'
+        gin_pending_list_limit           = $ginLimit
         autovacuum_max_workers           = "$($p.avw)"
         autovacuum_naptime               = '30s'
         autovacuum_vacuum_cost_delay     = '2ms'

@@ -164,7 +164,7 @@ _tune_python() {
   return 1
 }
 _tune_invoke_salty() {  # $1 = plan | declared
-  local mode=$1 script py
+  local mode=$1 index_limit=${2:-} script py
   script=$(_tune_salty_script) || return 1
   py=$(_tune_python) || return 1
   local ram_kb threads cores reserved_kb cap_kb rotational wal shared wal_bytes
@@ -216,9 +216,10 @@ if mode == "plan":
               "mwm_kb","avwm_kb","work_kb","work_nodes","temp_kb","eic","rpc","locks","over_kb"):
         print(f"{k}={b[k]}")
 else:
+    d["settings"]["gin_pending_list_limit"] = sys.argv[4]
     for k, v in d["settings"].items():
         print(f"{k:<32} {v}")
-' "$json" "$mode" "$PROFILE"
+' "$json" "$mode" "$PROFILE" "$index_limit"
 }
 plan() {  # every derived quantity as NAME=value lines; declared() formats them
   if _tune_salty_script >/dev/null 2>&1 && _tune_python >/dev/null 2>&1; then
@@ -313,8 +314,12 @@ PLAN
 }
 mb() { echo "$(( $1 / 1024 ))MB"; }   # kB -> whole MB (every value here is a multiple of 8 kB blocks)
 declared() {
+  local gin_limit
+  gin_limit=$(cat "$_tune_here/installation/gin-pending-list-limit") || return 1
+  gin_limit=${gin_limit%$'\r'}
+  [[ "$gin_limit" =~ ^[1-9][0-9]*MB$ ]] || { echo 'Invalid GIN pending list policy' >&2; return 1; }
   if _tune_salty_script >/dev/null 2>&1 && _tune_python >/dev/null 2>&1; then
-    _tune_invoke_salty declared
+    _tune_invoke_salty declared "$gin_limit"
     return $?
   fi
   local plan; plan=$(plan) || return 1; v(){ sed -n "s/^$1=//p" <<<"$plan"; }
@@ -361,7 +366,7 @@ max_parallel_workers_per_gather  $(v gather)
 max_parallel_maintenance_workers $(v gather)
 jit                              off
 enable_parallel_append           on
-gin_pending_list_limit           256MB
+gin_pending_list_limit           $gin_limit
 autovacuum_max_workers           $(v avw)
 autovacuum_naptime               30s
 autovacuum_vacuum_cost_delay     2ms

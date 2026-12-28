@@ -9,7 +9,14 @@ def main():
     args = SimpleNamespace(host=None, reader=None, candidate=None, release_root=None)
     _, _, _, env, _, query, _ = audit["verified_target"](args)
     env["PGOPTIONS"] += " -c track_functions=all"
-    indexes = audit["gin_state"](query)["indexes"]
+    state = audit["gin_state"](query)
+    indexes = state["indexes"]
+    policy = (Path(__file__).resolve().parents[1] / "installation" / "gin-pending-list-limit").read_text().strip()
+    if not policy.endswith("MB") or state["reader_limit_bytes"] != int(policy[:-2]) * 1024**2:
+        raise RuntimeError(f"The reader GIN limit differs from {policy}")
+    overrides = [name for name, item in indexes.items() if item["override_bytes"] is not None]
+    if overrides:
+        raise RuntimeError(f"Unexpected GIN pending limit overrides on {overrides}")
     if any(i["pending_pages"] < 0 for i in indexes.values()):
         raise RuntimeError("Negative GIN pending-page count")
     snapshot = audit["snapshot_sql"](query)
