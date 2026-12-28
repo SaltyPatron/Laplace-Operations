@@ -514,10 +514,15 @@ def read_claims(query, cases, witnesses=None):
     # that nominated it. A navigation claim can be unrelated to the answer.
     ids = {s.get(k) for c in cases for s in c.get("trace", [])
            for k in ("claim_id", "navigation_claim", "lexical_source_claim", "lexical_source_sense", "lexical_target_sense")}
+    taxon_sources = set()
     for case in cases:
         b = case.get("binding")
         ids.update(binding_claims(b))
         for step in case.get("trace", []):
+            for node in step.get("taxonomy", []):
+                ids.update([node.get("claim"), node.get("sense")])
+                if node.get("sense"):
+                    taxon_sources.add(node["claim"])
             a = step.get("inference")
             if a and a.get("kind") == "class_activity":
                 ids.update(v for k,v in a.items() if k not in
@@ -541,6 +546,7 @@ def read_claims(query, cases, witnesses=None):
         where = f" AND a.witness = ANY({scope})"
         standing = f"laplace_standings_scoped(ARRAY[{keys}],{scope})"
     sources = {s["lexical_source_claim"] for c in cases for s in c.get("trace", []) if s.get("lexical_source_claim")}
+    sources.update(taxon_sources)
     extra = ""
     if sources:
         lexical_keys = ",".join(f"'{v}'::blake3" for v in sorted(sources))
@@ -571,8 +577,69 @@ def read_claims(query, cases, witnesses=None):
     """)
 
 
+def verify_taxonomy(case, step, paths):
+    """Replay the selected branches, checking each physical edge in its recorded direction."""
+    prompt = [item["id"] for item in case["occurrences"]]
+    nodes = step["taxonomy"]
+    endpoints = [None]
+    used = set()
+    claims = set()
+
+    def attested(key):
+        row = paths[key]
+        if not (row["positive"] and row["ordered"] and row["testimony"] and row["matches"]):
+            raise ValueError("Missing testimony")
+        a, rel, b = row["parts"]
+        return a, rel, b
+
+    try:
+        for i, node in enumerate(nodes, 1):
+            prior, source, direction = node["prior"], node["source"], node["direction"]
+            if not (0 <= prior < i and 0 <= source < i):
+                return False
+            used.update((prior, source))
+            if "claim" not in node:
+                if direction or not source or "sense" in node:
+                    return False
+                end = endpoints[source]
+            else:
+                claims.add(node["claim"])
+                a, _, b = attested(node["claim"])
+                if "sense" in node:
+                    if source or direction or b != node["sense"] or not paths[b]["ordered"]:
+                        return False
+                    word, _, end = paths[b]["parts"]
+                    span = paths[node["claim"]].get("source_path")
+                    if word != a or (a not in prompt and not (span and any(
+                            prompt[j:j+len(span)] == span for j in range(len(prompt))))):
+                        return False
+                else:
+                    if direction not in (-1, 1) or not source:
+                        return False
+                    start, end = (a, b) if direction == 1 else (b, a)
+                    if start != endpoints[source]:
+                        return False
+            if prior and end != endpoints[prior]:
+                return False
+            endpoints.append(end)
+        if (not nodes or used - {0} != set(range(1, len(nodes))) or
+                endpoints[-1] != step["lexical_concept"] or step["lexical_source_claim"] not in claims):
+            return False
+        word, _, target = attested(step["claim_id"])
+        if step.get("lexical_definition"):
+            return word == endpoints[-1] and target == step["id"]
+        if target != step["lexical_target_sense"] or not paths[target]["ordered"]:
+            return False
+        lemma, _, concept = paths[target]["parts"]
+        return word == lemma == step["id"] and concept == endpoints[-1]
+    except (KeyError, TypeError, ValueError, IndexError):
+        return False
+
+
 def verify_lexical(case, step, paths):
     """Check both attested ends of a lexical projection against the actual prompt."""
+    if "taxonomy" in step:
+        return verify_taxonomy(case, step, paths)
     left, right = step.get("lexical_source_sense"), step.get("lexical_target_sense")
     entry, exit_ = paths.get(step.get("lexical_source_claim")), paths.get(step.get("claim_id"))
     definition = step.get("lexical_definition") is True
@@ -754,6 +821,11 @@ def mcp_checker(stack, binary, engine, conn, env, scratch):
                                     identical_events=len(reference))
         return stats
     return verify
+
+
+def candidate_firmware():
+    source = os.environ.get("LAPLACE_RECIPE_ENGINE_SOURCE") or OPS.parent / "Laplace-Engine"
+    return (Path(source) / "firmware/program.firmware").resolve(strict=True)
 
 
 def turn_context(config):
@@ -960,7 +1032,7 @@ if __name__ == "__main__":
         config = desktop()
         config["share"] = config["engine"].parent.parent / "share"
         config["engine"] = args.candidate.resolve(strict=True)
-        config["firmware"] = OPS.parent / "Laplace-Engine/firmware/program.firmware"
+        config["firmware"] = candidate_firmware()
         config.pop("revisions")  # Installed revision metadata cannot describe a development build.
         sys.exit(evaluate(config, args.coverage_only, args.variants, args.japanese, args.mcp))
     sys.exit(evaluate(linux(args.host), args.coverage_only, args.variants, args.japanese) if args.host

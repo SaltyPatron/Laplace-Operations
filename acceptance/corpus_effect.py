@@ -15,7 +15,7 @@ import sys
 from corpus_plan import read_list
 from corpus_delta import contributions, delta, outcome, validate_scope
 from installed_parity import OPS, cache_fingerprints, linux, linux_files
-from role_evidence import (CASES, JAPANESE, VARIANTS, binding_claims, desktop, read_claims,
+from role_evidence import (CASES, JAPANESE, VARIANTS, binding_claims, candidate_firmware, desktop, read_claims,
                            read_turn, run, sha256, turn_context, verify_steps)
 
 
@@ -239,7 +239,7 @@ def verified_target(args):
     if args.candidate:
         config["share"] = config["engine"].parent.parent / "share"
         config["engine"] = args.candidate.resolve(strict=True)
-        config["firmware"] = Path(__file__).resolve().parents[2] / "Laplace-Engine/firmware/program.firmware"
+        config["firmware"] = candidate_firmware()
         config.pop("revisions", None)
     engine, share, env, conn, query = turn_context(config)
     server = database_signature(query)
