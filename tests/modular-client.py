@@ -58,6 +58,8 @@ class InstallationReadback(unittest.TestCase):
             client.verify_engine(Path('laplace'), {}, configure_database=True, database_host=socket.gethostname())
         self.assertEqual([call.args[0][1:] for call in execute.call_args_list],
                          [['deploy', '--configure-server-cache'], ['text', 'Laplace'], ['status'], ['sources']])
+        self.assertEqual([call.kwargs['timeout'] for call in execute.call_args_list],
+                         [None, 120, 120, 120])
 
     def test_ordinary_client_installation_does_not_mutate_server_selection(self):
         result = SimpleNamespace(returncode=0, stderr='', stdout=AGREES)

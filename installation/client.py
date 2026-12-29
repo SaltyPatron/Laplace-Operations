@@ -155,8 +155,13 @@ def verify_engine(executable, environment, *, configure_database=False, database
     operations = ([['deploy', '--configure-server-cache']] if configure_database else [])
     operations += [['text', 'Laplace'], ['status'], ['sources']]
     for operation in operations:
+        # Deploy owns a transaction through binding checks and COMMIT. Killing
+        # its client during a backfill leaves locks held until PostgreSQL
+        # detects the disconnect. The server enforces its own lock and
+        # statement timeouts. Only the three readback probes use this timer.
+        timeout = None if operation[0] == 'deploy' else 120
         verification = subprocess.run([str(executable), *operation], env=environment,
-                                      capture_output=True, text=True, timeout=120)
+                                      capture_output=True, text=True, timeout=timeout)
         if verification.returncode:
             raise ValueError('Installed modular Engine ' + operation[0] + ' failed: ' +
                              (verification.stderr or verification.stdout).strip())
