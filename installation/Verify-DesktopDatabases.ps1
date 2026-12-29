@@ -1,6 +1,7 @@
 #Requires -Version 7
 [CmdletBinding()]
 param([string]$Configuration="$PSScriptRoot/hart-desktop-operator.json", [string]$ModularInstallation,
+    [string]$SourcePath,
     [ValidateSet('all','monorepo','modular')][string]$Scope='all',
     [ValidateSet('none','source-interpretation','sql-foundation','installed-deployment','native-roundtrip')][string]$Proof='none')
 $ErrorActionPreference='Stop'
@@ -26,6 +27,27 @@ function Query([string]$Sql,[string]$Database='postgres'){
     $result=& $psql -X -w -h $target.host -p $target.port -U $c.role -d $Database -Atq -v ON_ERROR_STOP=1 -c $Sql 2>&1
     if($LASTEXITCODE){throw ($result -join "`n")}
     ($result -join "`n").Trim()
+}
+function Test-InstalledExtension([string]$Database) {
+    $control=[IO.File]::ReadAllText((Join-Path $target.prefix 'share/extension/laplace.control'))
+    if($control -cnotmatch "(?m)^\s*default_version\s*=\s*'([a-f0-9]{16})'"){throw 'Invalid installed Laplace extension version.'}
+    $version=$Matches[1]
+    if($control -cnotmatch '(?m)^\s*module_pathname\s*=\s*''(\$libdir/(laplace_([a-f0-9]{20})))'''){throw 'Expected a versioned Laplace extension module.'}
+    $module=$Matches[1];$filename=$Matches[2];$prefix=$Matches[3]
+    $digest=(Get-FileHash -LiteralPath (Join-Path $target.prefix "lib/$filename.dll") -Algorithm SHA256).Hash.ToLowerInvariant()
+    if(-not $digest.StartsWith($prefix)){throw "Content mismatch for PostgreSQL module $filename"}
+    $bindings=@'
+SELECT e.extversion,p.probin,count(*)
+FROM pg_extension e JOIN pg_depend d ON d.refclassid='pg_extension'::regclass
+  AND d.refobjid=e.oid AND d.deptype='e' AND d.classid='pg_proc'::regclass
+JOIN pg_proc p ON p.oid=d.objid JOIN pg_language l ON l.oid=p.prolang
+WHERE e.extname='laplace' AND l.lanname='c' GROUP BY e.extversion,p.probin;
+'@
+    $observed=Query $bindings $Database
+    if($observed -cnotmatch ('^'+[regex]::Escape("$version|$module|")+'([1-9][0-9]*)$')){
+        throw "Inconsistent Laplace function bindings in $Database. Expected $version and $module. Observed $observed"
+    }
+    return @{version=$version;module=$module;sha256=$digest;functions=[int]$Matches[1]}
 }
 function Invoke-InstalledClient([string]$Command,[string[]]$Arguments){
     $output=@(& $Command @Arguments 2>&1)
@@ -121,7 +143,7 @@ CROSS JOIN (VALUES ('laplace_stage_own','bigint,regclass[]'),('laplace_stage_ret
 WHERE e.extname='laplace';
 '@
         if((Query $contract $database) -ne 't'){throw "$name database '$database' lacks the Native ingestion lifecycle API. The selected client and substrate have not been upgraded together."}
-        $substrates+=@{database=$database;native_ingest_api='passed'}
+        $substrates+=@{database=$database;native_ingest_api='passed';extension=(Test-InstalledExtension $database)}
         if($name -eq 'laplace'){
             $status=Invoke-InstalledClient $command @('status')
             # By section, as client.py artifacts_agree: tier 0 and highway each the same as this Engine's, nothing
@@ -143,6 +165,7 @@ WHERE e.extname='laplace';
         $clients+=$selection
     }
     $ready=$null
+    $serving=$null
     $uci=@{status='not_declared'}
     if($Scope -ne 'modular'){
         # After a database recreate or PostgreSQL restart, IIS's Npgsql pool may
@@ -161,6 +184,20 @@ WHERE e.extname='laplace';
         }
         $developmentPath=if($env:LAPLACE_DEVELOPMENT_INSTALLATION){$env:LAPLACE_DEVELOPMENT_INSTALLATION}else{Join-Path $PSScriptRoot '../development/installation.json'}
         $development=Get-Content -LiteralPath $developmentPath -Raw|ConvertFrom-Json
+        if(-not $SourcePath){$SourcePath=Join-Path $env:LAPLACE_SRC 'Laplace'}
+        . (Join-Path $SourcePath 'deploy/windows/iis-runtime.ps1')
+        $iis=Read-IisInstallation $env:LAPLACE_IIS_INSTALLATION
+        $web=Join-Path $iis.directory 'web'
+        $revision=(Get-Content -LiteralPath (Join-Path $web 'active.json') -Raw|ConvertFrom-Json).revision
+        if($revision -cnotmatch '^[a-f0-9]{7,64}$'){throw 'Invalid active IIS revision.'}
+        $manifest=Test-IisPackage (Join-Path $web "releases/$revision")
+        if($manifest.revision -cne $revision){throw 'The installed package differs from the active IIS selection.'}
+        $serving=Assert-IisServingRelease $manifest $readyResp.Headers
+        if($Scope -eq 'monorepo'){
+            $substrates+=@{database=$development.substrate_database;extension=(Test-InstalledExtension $development.substrate_database)}
+        }elseif($development.substrate_database -notin $substrates.database){
+            throw 'IIS and the installed modular client select different substrates.'
+        }
         if($development.uci){
             $declaration=Join-Path $env:LAPLACE_DATA_ROOT ('services/'+$development.uci.service+'/agent/installation.json')
             $uci=@{status='not_installed';installation=$declaration}
@@ -183,7 +220,7 @@ WHERE e.extname='laplace';
     [ordered]@{host=$target.host;checked_utc=[DateTime]::UtcNow.ToString('o');service=$services[0].Name;cluster=$cluster;
         data=$target.data;wal=$wal.Target;connections=$connections;clients=$clients;substrates=$substrates;
         scope=$Scope;modular_clients=$(if($Scope -ne 'monorepo'){Get-DesktopClientState -Declaration (Get-DesktopClientDeclaration $ModularInstallation)});
-        iis_ready=$ready.ready;iis_seeded=([bool]$ready.has_entities -and [bool]$ready.has_consensus);uci=$uci;passed=$true}|ConvertTo-Json -Depth 10
+        iis_ready=$ready.ready;serving=$serving;iis_seeded=([bool]$ready.has_entities -and [bool]$ready.has_consensus);uci=$uci;passed=$true}|ConvertTo-Json -Depth 10
 }finally{
     foreach($name in $saved.Keys){if($null -eq $saved[$name]){Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue}else{[Environment]::SetEnvironmentVariable($name,$saved[$name])}}
 }
