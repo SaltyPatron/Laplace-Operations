@@ -377,12 +377,14 @@ class PackageReuse(unittest.TestCase):
             source.write_bytes(key.encode())
         package = {'schema': 'laplace.modular-package/v1', 'revisions': {'Laplace-Engine': 'revision'}, 'frozen_manifest_verified': True, 'recipe_sources': 'runtime-v1',
                    'files': {key: self.package.digest(source) for key, source in self.sources.items()}}
+        package['files']['share/prepared/tier0.routes'] = hashlib.sha256(b'compiled routes').hexdigest()
         identity = hashlib.sha256(json.dumps(package, sort_keys=True).encode()).hexdigest()
         self.release = self.root / 'prefix/releases' / identity
         for key, source in self.sources.items():
             target = self.release / key
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(source.read_bytes())
+        (self.release / 'share/prepared/tier0.routes').write_bytes(b'compiled routes')
         (self.release / 'package.json').write_text(json.dumps(package))
         Path(self.config['installed_config']).write_text(json.dumps({**self.config, 'release': str(self.release)}))
         self.revisions = package['revisions']
@@ -440,6 +442,13 @@ class PackageReuse(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(self.package.reusable_release(self.config, self.revisions), self.release.resolve())
         self.assertEqual({path: path.stat().st_mtime_ns for path in timestamps}, timestamps)
+
+    def test_missing_or_damaged_compiled_routes_invalidate_the_release(self):
+        target = self.release / 'share/prepared/tier0.routes'
+        target.write_bytes(b'changed')
+        self.assertIsNone(self.package.reusable_release(self.config, self.revisions))
+        target.unlink()
+        self.assertIsNone(self.package.reusable_release(self.config, self.revisions))
 
     def test_changed_inputs_and_corrupted_outputs_are_not_reused(self):
         for relative, source in self.sources.items():
