@@ -37,6 +37,9 @@ if($modular -notmatch 'deploy-client\.py.*--schema .*[\\/]db[\\/]schema' -or
 }
 $all=Plan all
 $postgres=Plan postgres
+if ($postgres -notmatch 'Inputs: [^\r\n]*Laplace-postgres, Laplace-Engine, Laplace-Operations:build.ps1') {
+    throw 'The extension compiler step must track the Engine source and firmware used to compile selectors.'
+}
 if($engine -notmatch 'Reconcile application and substrate from installed migrations' -or
    $modular -notmatch 'Reconcile database even when package inputs match' -or
    $web -match 'Reconcile application|Reconcile database'){

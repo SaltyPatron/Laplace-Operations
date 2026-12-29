@@ -80,7 +80,7 @@ $packageInputs=$opsEnv+@('Laplace-Operations:package.ps1','Laplace-Operations:in
 $clientInputs=$packageInputs+@('Laplace-Operations:installation/windows_packages.py','Laplace-Operations:installation/artifact_store.py','Laplace-Operations:installation/client.py')
 if($selected.Contains('postgres')){
     $steps+=@{name='Apply and verify PostgreSQL tuning';script="$operations/tune-pg.ps1";arguments=@();inputs=$opsEnv+@('Laplace-Operations:tune-pg.ps1','Laplace-Operations:installation/gin-pending-list-limit',"Laplace-Operations:$hostOperator",'Salty-Suite')}
-    $steps+=@{name='Build and install Laplace PostgreSQL extension';script="$operations/build.ps1";arguments=@('install','-ExtensionOnly');inputs=$packageInputs+@('Laplace-Native','Laplace-postgres','Laplace-Operations:build.ps1','Laplace-Operations:native-package.ps1')}
+    $steps+=@{name='Build and install Laplace PostgreSQL extension';script="$operations/build.ps1";arguments=@('install','-ExtensionOnly');inputs=$packageInputs+@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-Operations:build.ps1','Laplace-Operations:native-package.ps1')}
     $steps+=@{name='Reset PostgreSQL extension paths and rebind functions';script="$PSScriptRoot/Reset-PgExtensionPaths.ps1";arguments=@();inputs=$opsEnv+@('Laplace-Native','Laplace-postgres','Laplace-Operations:installation/Reset-PgExtensionPaths.ps1','Laplace-Operations:installation/rebind-current.sql',"Laplace-Operations:$hostOperator")}
 }
 if($selected.Contains('modular')){

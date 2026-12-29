@@ -41,7 +41,10 @@ $nativePrefix = & "$PSScriptRoot\native-package.ps1" (Join-Path $env:LAPLACE_SRC
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $nativeConfig = Join-Path $nativePrefix 'lib\cmake\LaplaceNative'
 
-$reposToBuild = if ($EngineOnly) { @('Laplace-Engine') } elseif ($ExtensionOnly) { @('Laplace-postgres') } else { @('Laplace-postgres', 'Laplace-Engine') }
+# Installing PostgreSQL also compiles detached selectors. This compiler must
+# understand the candidate firmware even when no Engine package is requested.
+$compileRoutes = $Step -eq 'install'
+$reposToBuild = if ($EngineOnly) { @('Laplace-Engine') } elseif ($ExtensionOnly -and -not $compileRoutes) { @('Laplace-postgres') } else { @('Laplace-postgres', 'Laplace-Engine') }
 foreach ($r in $reposToBuild) {
     $b = Join-Path (Join-Path $env:LAPLACE_BUILD $r) 'icx-release'; $mark = Join-Path $b '.contract'
     if ((Test-Path $b) -and -not ((Test-Path $mark) -and (Get-Content $mark -Raw) -eq $contract)) {
@@ -49,7 +52,11 @@ foreach ($r in $reposToBuild) {
     }
     & cmake.exe -S (Join-Path $env:LAPLACE_SRC $r) -B $b -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$PSScriptRoot\toolchain\laplace.cmake" "-DLAPLACE_MATH=$env:LAPLACE_MATH" -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DLaplaceNative_DIR=$nativeConfig"
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
-    & cmake.exe --build $b
+    if ($ExtensionOnly -and $r -eq 'Laplace-Engine') {
+        & cmake.exe --build $b --target laplace_engine
+    } else {
+        & cmake.exe --build $b
+    }
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     Set-Content -Path $mark -Value $contract -NoNewline
 }
@@ -82,8 +89,14 @@ if ($Step -eq 'install') {
     $control = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Filter 'laplace.control')
     if ($control.Count -ne 1) { throw 'Expected one staged PostgreSQL extension control file' }
     $routes = Join-Path $control[0].DirectoryName 'laplace.routes'
-    & $engine firmware --operation pull --routes $routes | Out-Null
-    if ($LASTEXITCODE) { throw 'Cannot compile pull firmware selectors for PostgreSQL' }
+    $priorFirmware = $env:LAPLACE_FIRMWARE
+    try {
+        $env:LAPLACE_FIRMWARE = Join-Path $env:LAPLACE_SRC 'Laplace-Engine\firmware'
+        & $engine firmware --operation pull --routes $routes | Out-Null
+        if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $routes -PathType Leaf) -or
+            (Get-Item -LiteralPath $routes).Length -eq 0) { throw 'Cannot compile pull firmware selectors for PostgreSQL' }
+        Write-Host "Staged PostgreSQL routes SHA256 $((Get-FileHash -LiteralPath $routes).Hash)"
+    } finally { $env:LAPLACE_FIRMWARE = $priorFirmware }
     $drive = Split-Path $env:LAPLACE_PG_DIR -Qualifier
     $pgNorm = [IO.Path]::GetFullPath($env:LAPLACE_PG_DIR).TrimEnd('\') + '\'
     $deployRoot = if ($env:LAPLACE_DEPLOY) { [IO.Path]::GetFullPath($env:LAPLACE_DEPLOY) } else { $null }
