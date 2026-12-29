@@ -29,9 +29,8 @@ def stage_file(source, target):
     return str(target)
 
 
-# The caches a release carries beside its tier 0: the extension and Engine map each from there
-# (laplace.tier0/flags/highway/chess, LAPLACE_CHESS beside tier 0).
-PREPARED = ('tier0.bin', 'tier0.flags', 'tier0.flags.layout', 'tier0.highway', 'tier0.chess')
+# Engine maps the math ROM beside tier 0. Only the other banks require PG settings.
+PREPARED = ('tier0.bin', 'tier0.flags', 'tier0.flags.layout', 'tier0.highway', 'tier0.chess', 'tier0.math')
 
 
 def copy_prepared(source, destination):
@@ -136,6 +135,42 @@ def prepare_highway(config, force=False):
         fresh.unlink(missing_ok=True)
 
 
+def publish_verified_cache(fresh, target):
+    fingerprint = digest(fresh)
+    replaced = not target.is_file() or digest(target) != fingerprint
+    if replaced:
+        os.replace(fresh, target)
+    listing = target.parent / 'manifest.json'
+    if listing.is_file():
+        entries = json.loads(listing.read_text())
+        entry = {'sha256': fingerprint, 'bytes': target.stat().st_size}
+        if entries.get(target.name) != entry:
+            entries[target.name] = entry
+            listing.write_text(json.dumps(entries, indent=2) + '\n')
+    return replaced
+
+
+def prepare_math(config):
+    """Regenerate and compare all math records and crosswalks against local inputs."""
+    executable = runtime_binaries(config)['bin/laplace.exe']
+    prepared = Path(config['prepared'])
+    target = prepared / 'tier0.math'
+    data = os.environ.get('LAPLACE_DATA')
+    if not data or not Path(data).is_dir():
+        raise ValueError('LAPLACE_DATA must point to the local math inputs')
+    environment = highway_environment(config, Path(config['native']) / 'manifest')
+    fresh = prepared / f'.tier0.math.{os.getpid()}.tmp'
+    try:
+        for options in ([], ['--verify']):
+            result = subprocess.run([str(executable), 'math-cache', '--data', data, '-o', str(fresh), *options],
+                                    env=environment, capture_output=True, text=True, timeout=600)
+            if result.returncode:
+                raise ValueError('laplace math-cache failed: ' + (result.stderr or result.stdout))
+        return {'math': str(target), 'replaced': publish_verified_cache(fresh, target)}
+    finally:
+        fresh.unlink(missing_ok=True)
+
+
 def prepare_chess(config, force=False):
     """Write the chess perf-cache beside the prepared tier 0 from this Engine and the openings source.
 
@@ -179,14 +214,7 @@ def prepare_chess(config, force=False):
             if result.returncode:
                 raise ValueError('laplace ' + ' '.join(arguments[:1] + arguments[3:]) + ' failed: '
                                  + (result.stderr or result.stdout))
-        replaced = not (target.is_file() and digest(target) == digest(fresh))
-        if replaced:
-            os.replace(fresh, target)
-            listing = prepared / 'manifest.json'
-            if listing.is_file():
-                entries = json.loads(listing.read_text())
-                entries['tier0.chess'] = {'sha256': digest(target), 'bytes': target.stat().st_size}
-                listing.write_text(json.dumps(entries, indent=2) + '\n')
+        replaced = publish_verified_cache(fresh, target)
         stamp_path.write_text(json.dumps({'inputs': input_key, 'sha256': digest(target)}) + '\n', encoding='utf-8')
         return {'chess': str(target), 'replaced': replaced}
     finally:
@@ -440,6 +468,7 @@ def main():
         grammars = sorted(artifacts.grammar_inputs(grammar_source, staged, suffix='.dll').values())
         print(json.dumps({'prepared_highway': prepare_highway(config, force=args.force)}), flush=True)
         print(json.dumps({'prepared_chess': prepare_chess(config, force=args.force)}), flush=True)
+        print(json.dumps({'prepared_math': prepare_math(config)}), flush=True)
         reusable = reusable_release(config, revisions, grammars) if not args.force else None
         if reusable is not None:
             ensure_release_access(config, reusable, operator_sid)
