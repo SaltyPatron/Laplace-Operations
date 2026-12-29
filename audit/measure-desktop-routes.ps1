@@ -48,6 +48,7 @@ $env:PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=12000 -
 $checks=[ordered]@{}
 $dog='739118a25a01c0155d0689e390715dda'
 $failed=0
+$missed=0
 try {
     if($Group -ne 'Mcp'){
         $checks.browse=@('/v1/explore/browse?q=dog&limit=8',$null,{param($r) $r.receipt.query_root_id_hex -eq $dog -and $r.hits[0].id_hex -eq $dog})
@@ -140,11 +141,29 @@ try {
                 hits=$after[2]-$before[2];reads=$after[3]-$before[3];tempWrites=$after[4]-$before[4]
                 dbMs=[math]::Round($after[5]-$before[5],3);operatorCalls=$after[6]-$before[6]
             }
+            # Measure the first request without assuming that PostgreSQL or
+            # the service was restarted. Keep content failures independent
+            # of budget misses, and always collect the remaining routes.
+            $violations=@(
+                if(!$failure){
+                    if($name -ne 'mcp_runtime' -and $row.bindingReads -lt 1){'Missing native read stamp'}
+                    if($round -gt 1 -and $row.selects -gt 2){'Warm SELECT count exceeds 2'}
+                    if($round -gt 1 -and $row.elapsedMs -ge 150){'Warm request reached 150 ms'}
+                    if($round -eq 1 -and $name -in 'arena','challenge' -and $row.elapsedMs -ge 2000){
+                        'First Arena request reached 2000 ms'
+                    }
+                    if($name -eq 'health' -and ($null -eq $row.serviceMs -or $row.serviceMs -ge 5)){
+                        'Health service time missing or at least 5 ms'
+                    }
+                }
+            )
+            $row.violations=$violations
+            if($violations.Count){$missed++;Write-Warning "$name round $round $($violations -join ', ')"}
             $row|ConvertTo-Json -Compress|Add-Content -LiteralPath $OutputPath
             "$round $name $($row.elapsedMs)ms SELECTs=$($row.selects) operators=$($row.operatorCalls) $failure"
         }
     }
-    if($failed){throw "$failed desktop response checks failed"}
+    if($failed -or $missed){throw "$failed desktop response failures, $missed rows outside read or timing requirements"}
 } finally {
     $env:PGOPTIONS=$oldOptions
 }
