@@ -175,16 +175,21 @@ def exercise(directory: Path):
     assert decoded_claims["laplace_role"] == config["role"]
     assert 0 < decoded_claims["exp"] - decoded_claims["iat"] <= 600
 
-    if "--api" in sys.argv:
+    if "--api" in sys.argv or "--solution" in sys.argv:
         api = Path(__file__).resolve().parents[2] / "Laplace/app/Laplace.Endpoints.OpenAICompat.Tests"
         child = dict(os.environ, LAPLACE_TEST_ASSERTION=assertion, LAPLACE_TEST_POLICY=str(policy))
         if child.get("LAPLACE_TEST_READONLY_DB"):
             print("Checking populated database counts, storage proof and decomposition in a read-only session.")
-        subprocess.run(
-            ["dotnet", "test", str(api), "--no-build", "-c", "Release",
-             "--filter", "FullyQualifiedName~WorkloadIdentityTests.SignedLocalAssertionThroughHttp"],
-            env=child, check=True,
-        )
+        if "--solution" in sys.argv:
+            target = Path(sys.argv[sys.argv.index("--solution") + 1]).resolve(strict=True)
+            if target.name != "Laplace.slnx":
+                raise ValueError("Expected the Laplace solution.")
+            options = ["--no-restore"]
+        else:
+            target = api
+            options = ["--filter", "FullyQualifiedName~WorkloadIdentityTests.SignedLocalAssertionThroughHttp"]
+        subprocess.run(["dotnet", "test", str(target), "--no-build", "-c", "Release", *options],
+                       env=child, check=True)
 
     run(*cli, "--revoke", grant["principalId"])
     assert not json.loads(policy.read_text(encoding="utf-8"))["grants"][0]["enabled"]

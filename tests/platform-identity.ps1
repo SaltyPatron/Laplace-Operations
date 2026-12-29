@@ -30,11 +30,12 @@ try{
         # Only the role and account tests use the disposable application schema.
         # The chess integration tests require the populated local substrate.
         $env:LAPLACE_TEST_DB = $maintenance
-        $env:LAPLACE_DB = "Host=$server;Database=$maintenance;Username=$env:USERNAME;SSL Mode=Require;Options=-c default_transaction_read_only=on"
-        $env:LAPLACE_CONNINFO = "host=$server dbname=$maintenance user=$env:USERNAME sslmode=require options='-c default_transaction_read_only=on'"
+        $env:LAPLACE_DB = "Host=127.0.0.1;Database=$maintenance;Username=$env:USERNAME;SSL Mode=Require;Options=-c default_transaction_read_only=on"
+        $env:LAPLACE_CONNINFO = "host=127.0.0.1 dbname=$maintenance user=$env:USERNAME sslmode=require options='-c default_transaction_read_only=on'"
         $target=(psql @pg -X -At -d $maintenance -c "SELECT current_database() WHERE EXISTS (SELECT 1 FROM public.consensus)")
         if($LASTEXITCODE -or $target -cne $maintenance){throw 'Populated desktop substrate unavailable.'}
-        dotnet test "$repo/app/Laplace.slnx" -c Release --no-build --no-restore >"$Results/app-database.log" 2>&1
+        $env:LAPLACE_TEST_READONLY_DB = $env:LAPLACE_DB
+        python "$PSScriptRoot/workload-identity.py" --solution "$repo/app/Laplace.slnx" >"$Results/app-database.log" 2>&1
     }else{
         dotnet test "$repo/app/Laplace.Endpoints.OpenAICompat.Tests" -c Release --no-build --filter 'FullyQualifiedName~PlatformAccessDatabaseTests|FullyQualifiedName~PlatformOwnerDatabaseTests|FullyQualifiedName~BrowserIdentityTests.PostgresIdentityStore|FullyQualifiedName~BrowserIdentityTests.BrowserWorkspaceChecks' >"$Results/app-database.log" 2>&1
     }
