@@ -277,7 +277,9 @@ def build_run(argv):
 def runtime_binaries(config):
     if config.get('mcp'):
         root = Path(config['mcp_build'])
-        return {'bin/laplace.exe': engine_package(config) / 'bin/laplace.exe',
+        engine = engine_package(config) / 'bin'
+        return {'bin/laplace.exe': engine / 'laplace.exe',
+                'bin/laplace_engine_abi.dll': engine / 'laplace_engine_abi.dll',
                 **{'bin/' + name: root / name for name in ('lpm.exe', 'lpm.dll')}}
     return {'bin/laplace.exe': Path(config['build']) / 'laplace.exe'}
 

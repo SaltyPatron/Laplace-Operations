@@ -410,6 +410,7 @@ class PackageReuse(unittest.TestCase):
         self.assertEqual(commands[1][-2:], ['lpm_program', 'lpm_lib'])
         self.assertFalse(any(config['build'] in command for command in commands))
         self.assertEqual(binaries['bin/laplace.exe'], engine / 'bin/laplace.exe')
+        self.assertEqual(binaries['bin/laplace_engine_abi.dll'], engine / 'bin/laplace_engine_abi.dll')
 
     def test_grammar_receipts_follow_the_serialized_store(self):
         paths = self.package.grammar_directories

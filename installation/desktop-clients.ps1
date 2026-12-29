@@ -22,7 +22,12 @@ function Get-DesktopReaderBinary($Declaration,[string]$Revision) {
     }
     $package=Get-Content (Join-Path $release 'package.json') -Raw|ConvertFrom-Json
     if($package.schema -cne 'laplace.modular-package/v1'){throw 'Invalid modular reader package'}
-    foreach($name in 'bin/lpm.exe','bin/lpm.dll'){
+    $binaries = @('bin/lpm.exe','bin/lpm.dll')
+    # Previously active stdio sessions may still identify a pre-ABI package.
+    if (!$Revision -or $package.files.PSObject.Properties['bin/laplace_engine_abi.dll']) {
+        $binaries += 'bin/laplace_engine_abi.dll'
+    }
+    foreach($name in $binaries){
         if((Get-FileHash (Join-Path $release $name) -Algorithm SHA256).Hash -ine $package.files.$name){
             throw "Reader binary differs from the selected package: $name"
         }
