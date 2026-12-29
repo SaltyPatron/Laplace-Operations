@@ -101,8 +101,8 @@ Laplace Operator & Developer CLI (laplace-ops) — canonical database: 'laplace'
 DEPLOY A RELEASE
   deploy desktop [-Plan]          Resolve local dependencies, migrate, activate and verify
   deploy staging [-Wait]          Verify components and install the product on hart-server
-  deploy production [-Wait]       Verify staging and promote its sealed bundle to hart-prod
-  Add -QualifyCloud to a hosted deploy to exercise the same lock on hart-cloud before promotion.
+  deploy production [-Wait]       Build once on hart-cloud, verify on staging, then activate on hart-prod
+  Production leases hart-cloud. Add -QualifyCloud to a staging deploy for AVX-512 checks.
   components cloud [-Wait]        Explicit isolated hart-cloud qualification, no traffic switch
   inventory -Installed [-Json]    Compare both installed releases, services and the active database
   Add -Plan to preview a deployment without dispatch. Host setup runs on provisioning or repair.
@@ -639,7 +639,7 @@ if ($Operation -eq 'components' -and $Target -eq 'cloud') {
 } elseif ($Operation -eq 'deploy') {
     if ($QualifyCloud) {
         $inputs += @('-f','qualify_cloud=true')
-        Write-Host 'The verified staging release will also be qualified on hart-cloud with AVX-512.'
+        Write-Host 'The cloud runner will verify the selected release with AVX-512.'
     }
     if ($Target -eq 'production') {
         Write-Host "Deploy ${Revision}: staging verification, package transfer, production verification."
