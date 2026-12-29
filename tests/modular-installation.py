@@ -535,10 +535,10 @@ class Installation(unittest.TestCase):
         config['database'] = 'selected_database'
         prepared = release / 'share/prepared'
         prepared.mkdir(parents=True)
-        caches = ('tier0.bin', 'tier0.flags', 'tier0.highway', 'tier0.chess')
+        caches = ('tier0.bin', 'tier0.flags', 'tier0.highway', 'tier0.chess', 'tier0.routes')
         for name in caches:
             (prepared / name).write_bytes(b'cache presence fixture')
-        expected = dict(zip(('laplace.tier0', 'laplace.flags', 'laplace.highway', 'laplace.chess'),
+        expected = dict(zip(('laplace.tier0', 'laplace.flags', 'laplace.highway', 'laplace.chess', 'laplace.routes'),
                             map(str, (prepared / name for name in caches))))
         previous = {'laplace.tier0': "/prior/owner's/tier0.bin"}
         with patch.object(modular, 'sql', side_effect=[json.dumps(previous), '', json.dumps(expected), '']) as execute:

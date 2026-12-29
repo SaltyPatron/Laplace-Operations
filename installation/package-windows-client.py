@@ -66,6 +66,25 @@ def verify_frozen_manifest(config, candidate):
                              ' versus '.join(fingerprints) + '). Prepare it with this Engine and Native manifest before installation.')
 
 
+def prepare_routes(candidate):
+    """Use this release's compiler, firmware and prepared ROMs before hashing the package."""
+    share = candidate / 'share'
+    prepared = share / 'prepared'
+    environment = {k: v for k, v in os.environ.items() if not k.startswith('LAPLACE_')}
+    environment.update(LAPLACE_TIER0=str(prepared / 'tier0.bin'), LAPLACE_FLAGS=str(prepared / 'tier0.flags'),
+                       LAPLACE_HIGHWAY=str(prepared / 'tier0.highway'), LAPLACE_MANIFEST=str(share / 'manifest'),
+                       LAPLACE_RECIPES=str(share / 'recipes'), LAPLACE_GRAMMARS=str(share / 'grammars'),
+                       LAPLACE_FIRMWARE=str(share / 'firmware/program.firmware'))
+    target = prepared / 'tier0.routes'
+    result = subprocess.run([str(candidate / 'bin/laplace.exe'), 'firmware', '--operation', 'pull',
+                             '--firmware', environment['LAPLACE_FIRMWARE'], '--routes', str(target)],
+                            env=environment, capture_output=True, text=True, timeout=120)
+    if result.returncode or not target.is_file() or not target.stat().st_size:
+        raise ValueError('Cannot compile packaged pull routes: ' + result.stderr)
+    print(json.dumps({'prepared_routes': {'sha256': digest(target),
+                                          'firmware': json.loads(result.stdout)['firmware_id']}}), flush=True)
+
+
 def highway_environment(config, manifest):
     environment = {key: value for key, value in os.environ.items() if not key.startswith('LAPLACE_')}
     environment.update(LAPLACE_TIER0=str(Path(config['prepared']) / 'tier0.bin'),
@@ -365,12 +384,18 @@ def reusable_release(config, revisions, grammars=None):
                 return None
             inputs.update({'bin/' + file.name: file for file in files})
         files = package['files']
-        if inputs.keys() - files.keys():
+        if inputs.keys() - files.keys() or 'share/prepared/tier0.routes' not in files:
             return None
         directories = [Path(path) for path in config['runtime_directories']]
         for relative, expected in files.items():
             if '..' in Path(relative).parts or Path(relative).is_absolute():
                 return None
+            # The route image was generated from the checked binary, firmware
+            # and ROMs. Its package digest covers the generated output.
+            if relative == 'share/prepared/tier0.routes':
+                if digest(release / relative) != expected:
+                    return None
+                continue
             source = inputs.get(relative)
             if source is None and relative.startswith('bin/') and Path(relative).suffix.lower() == '.dll':
                 source = next((directory / Path(relative).name for directory in directories
@@ -514,6 +539,7 @@ def main():
                 stage_file(file, candidate / 'bin' / file.name)
         closure(candidate, directories)
         verify_frozen_manifest(config, candidate)
+        prepare_routes(candidate)
         files = {str(path.relative_to(candidate)).replace('\\', '/'): digest(path)
                  for path in sorted(candidate.rglob('*')) if path.is_file()}
         components = ['Laplace-Engine']
