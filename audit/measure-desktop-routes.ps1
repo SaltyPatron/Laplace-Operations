@@ -49,6 +49,17 @@ try {
         $checks.writer=@('/v1/writer/choices/sense?q=dog',$null,{param($r) @($r|Where-Object {$_.id -eq '41aae90dbdd94bce0620714c6ed28523' -and ($_.parts -join '/') -ceq 'dog/eng/i46360'}).Count -eq 1})
         $checks.chess=@('/chess/bestmove',@{fen='rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';depth=2;substrate=$true},{param($r) $r.depth -eq 2 -and $r.nodes -gt 0 -and $r.pv[0] -ceq $r.uci -and $r.uci -cmatch '^([a-h]2[a-h][34]|[bg]1[acfh]3)$'})
         $checks.arena=@('/v1/arena/combine',@{a='dog';b='cat'},{param($r) $r.side_a.witnessed -and $r.side_b.witnessed -and $r.side_a.id_hex -eq $dog -and $r.side_b.id_hex -ne $dog -and $r.novel_merkle_id -cmatch '^[a-f0-9]{32}$'})
+        $checks.challenge=@('/v1/arena/challenge?mode=highway_race&seed=desktop-qualification',$null,{
+            param($r)
+            $r.mode -ceq 'highway_race' -and $r.start.id -cmatch '^[a-f0-9]{32}$' -and
+            $r.target.id -cmatch '^[a-f0-9]{32}$' -and $r.start.id -ne $r.target.id -and
+            $r.start.neighbors.Count -gt 0 -and $r.optimal_hint_hops -in 1,2
+        })
+        $checks.verify=@('/v1/arena/verify',@{mode='highway_race';seed='desktop-qualification'},{
+            param($r)
+            $r.correct -and $r.target_id -ceq $target -and $r.guess_id -ceq $target -and
+            $r.shares_total_bp -eq 10000 -and ($r.shares | Measure-Object -Property share_bp -Sum).Sum -eq 10000
+        })
     }
     if($Group -ne 'Readers'){
         $init=Invoke-DesktopRead '/mcp' @{jsonrpc='2.0';id=1;method='initialize';params=@{protocolVersion='2025-06-18';capabilities=@{};clientInfo=@{name='laplace-ops';version='1'}}}
@@ -65,8 +76,10 @@ try {
     }
     $seq=1
     foreach($round in 1..$Rounds){
+        $target=$null
         foreach($name in $checks.Keys){
             $path,$body,$validate=$checks[$name]
+            if($name -eq 'verify'){$body.guess=$target}
             if($path -eq '/mcp'){
                 $seq++
                 $body=@{jsonrpc='2.0';id=$seq;method='tools/call';params=@{name=$name;arguments=$body}}
@@ -84,6 +97,7 @@ try {
                     $result=$result.result.content[0].text|ConvertFrom-Json -Depth 100
                 }
                 if(!(& $validate $result)){throw 'Response did not meet data assertions'}
+                if($name -eq 'challenge'){$target=$result.target.id}
             } catch {
                 $timer.Stop()
                 $failure=$_.Exception.Message
