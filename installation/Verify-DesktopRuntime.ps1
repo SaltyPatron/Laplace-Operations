@@ -15,4 +15,12 @@ if($config.database_host -ine $iis.database.host -or $config.substrate_database 
 if($Browser -and -not [IO.Path]::IsPathFullyQualified($env:LAPLACE_ACCEPTANCE_RESULTS)){
     throw 'The browser check requires a registered acceptance result directory.'
 }
-& $verifier -Installation $Installation -ReceiptDirectory $env:LAPLACE_ACCEPTANCE_RESULTS -Browser:$Browser
+# Use the same installed catalog, native module and client checks as deployment.
+# The HTTP workload alone cannot detect a split PostgreSQL module generation.
+$databaseCheck=Join-Path $PSScriptRoot 'Verify-DesktopDatabases.ps1'
+$inventory=& $databaseCheck -Scope all -SourcePath $SourcePath -IisInstallation $Installation | ConvertFrom-Json
+if($inventory.passed -ne $true -or $inventory.substrates.Count -ne 1 -or
+   $inventory.substrates[0].database -cne $iis.database.substrate_database){
+    throw 'The installed database inventory did not confirm the IIS substrate.'
+}
+& $verifier -Installation $Installation -ReceiptDirectory $env:LAPLACE_ACCEPTANCE_RESULTS -Browser:$Browser -DesktopInventory $inventory
