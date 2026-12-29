@@ -91,7 +91,7 @@ if ($Step -eq 'install') {
     $routes = Join-Path $control[0].DirectoryName 'laplace.routes'
     $priorFirmware = $env:LAPLACE_FIRMWARE
     try {
-        $env:LAPLACE_FIRMWARE = Join-Path $env:LAPLACE_SRC 'Laplace-Engine\firmware'
+        $env:LAPLACE_FIRMWARE = Join-Path $env:LAPLACE_SRC 'Laplace-Engine\firmware\program.firmware'
         & $engine firmware --operation pull --routes $routes | Out-Null
         if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $routes -PathType Leaf) -or
             (Get-Item -LiteralPath $routes).Length -eq 0) { throw 'Cannot compile pull firmware selectors for PostgreSQL' }
