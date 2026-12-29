@@ -25,14 +25,22 @@ function Invoke-DesktopRead($Path,$Payload) {
 }
 function Read-LaplaceServingStats {
     $q=@'
-select coalesce(sum(calls),0),coalesce(sum(rows),0),coalesce(sum(shared_blks_hit),0),coalesce(sum(shared_blks_read),0),coalesce(sum(temp_blks_written),0),round(coalesce(sum(total_exec_time),0)::numeric,3),coalesce(sum(calls) filter(where query ~* 'laplace_[a-z]'),0)
+select coalesce(sum(calls),0),coalesce(sum(rows),0),coalesce(sum(shared_blks_hit),0),coalesce(sum(shared_blks_read),0),coalesce(sum(temp_blks_written),0),round(coalesce(sum(total_exec_time),0)::numeric,3),coalesce(sum(calls) filter(where query ~* 'laplace_[a-z]'),0),
+       coalesce(sum(calls) filter(where query like '%laplace_read_generation()%p.probin%'),0),
+       (select pg_catalog.json_build_object('database',current_database(),'version',e.extversion,
+                 'module',p.probin,'binding',p.xmin::text,'generation',public.laplace_read_generation()::text)
+          from pg_catalog.pg_extension e join pg_catalog.pg_proc p on p.pronamespace=e.extnamespace
+         where e.extname='laplace' and p.proname='laplace_read_generation'
+           and p.pronargs=0 and p.probin is not null)
 from laplace.pg_stat_statements
 where toplevel and dbid=(select oid from pg_database where datname=current_database())
 and userid='laplace_desktop_db'::regrole and query ~* '^\s*(select|with|fetch)\M'
 '@
     $stats=psql -XAtw -h 127.0.0.1 -d laplace -U ahart -v ON_ERROR_STOP=1 -c $q
     if ($LASTEXITCODE -or !$stats) {throw 'Serving counters unavailable'}
-    return [double[]]($stats -split '\|')
+    $fields=$stats -split '\|',9
+    if($fields.Count -ne 9 -or !$fields[8]){throw 'Missing PostgreSQL read generation or native binding'}
+    return [pscustomobject]@{Counters=[double[]]$fields[0..7];Stamp=$fields[8]}
 }
 $oldOptions=$env:PGOPTIONS
 $env:PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=12000 -c application_name=astra_reader_measurement'
@@ -87,6 +95,7 @@ try {
         $checks.walk=@('/mcp',@{prompt='dog';depth=2;breadth=3;limit=3},{param($r) $r.rows.Count -gt 0 -and $r.rows[0].path.StartsWith('dog -> ')})
     }
     $seq=1
+    $runStamp=$null
     foreach($round in 1..$Rounds){
         $target=$null
         foreach($name in $checks.Keys){
@@ -96,7 +105,10 @@ try {
                 $seq++
                 $body=@{jsonrpc='2.0';id=$seq;method='tools/call';params=@{name=$name;arguments=$body}}
             }
-            $before=Read-LaplaceServingStats
+            $start=Read-LaplaceServingStats
+            if(!$runStamp){$runStamp=$start.Stamp}
+            if($start.Stamp -cne $runStamp){throw 'PostgreSQL binding or substrate generation changed between probes'}
+            $before=$start.Counters
             $timer=[Diagnostics.Stopwatch]::StartNew()
             $failure=$null
             $result=$null
@@ -115,10 +127,13 @@ try {
                 $failure=$_.Exception.Message
                 $failed++
             }
-            $after=Read-LaplaceServingStats
+            $finish=Read-LaplaceServingStats
+            if($finish.Stamp -cne $runStamp){throw 'PostgreSQL binding or substrate generation changed during probe'}
+            $after=$finish.Counters
             if((Get-Content -LiteralPath $active -Raw|ConvertFrom-Json).revision -ne $release){throw 'IIS changed during measurement'}
             $row=[ordered]@{
                 name=$name;round=$round;release=$release;elapsedMs=$timer.ElapsedMilliseconds
+                substrate=($runStamp|ConvertFrom-Json);bindingReads=$after[7]-$before[7]
                 serviceMs=if ($path -eq '/mcp') {$result.elapsed_ms} else {$null}
                 error=$failure
                 selects=$after[0]-$before[0];rows=$after[1]-$before[1]
