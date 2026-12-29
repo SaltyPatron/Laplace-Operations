@@ -58,6 +58,11 @@ if($Package){
     $Package=[IO.Path]::GetFullPath($Package)
     $selected=[Collections.Generic.HashSet[string]]::new([string[]]@('api','cli','uci','web'),[StringComparer]::Ordinal)
 }
+# An Engine release changes the client plus every IIS host that loads the
+# ABI. It does not select PostgreSQL tuning or an extension rebuild.
+if ($selected.Remove('engine')) {
+    foreach ($name in 'modular','api','cli','uci','migrations') { $null=$selected.Add($name) }
+}
 $valid=@('all','modular','modular-web','native','postgres','api','cli','uci','migrations','web')
 if(@($selected | Where-Object {$_ -notin $valid}).Count){throw "Unknown component selection: $Components"}
 if($selected.Contains('modular-web')){throw 'modular-web (Laplace-MCP/web) is retired; deploy the unified product UI with -Components web (or all).'}

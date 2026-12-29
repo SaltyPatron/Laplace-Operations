@@ -17,6 +17,12 @@ $api=Plan 'api,cli'
 if($api -notmatch 'Components: api, cli, web' -or $api -match 'tune-pg|install-windows-client'){
     throw 'API/CLI delivery did not select its frontend dependency independently.'
 }
+$engine=Plan engine
+if($engine -notmatch 'Components: api, cli, migrations, modular, uci, web' -or
+   $engine -notmatch 'install-windows-client' -or $engine -notmatch 'Build-IisPackage' -or
+   $engine -match 'tune-pg|ExtensionOnly|Reset-PgExtensionPaths'){
+    throw 'Engine delivery must update all ABI consumers without rebuilding the PostgreSQL extension.'
+}
 $modular=Plan modular -Force
 if($modular -notmatch 'install-windows-client.*-Force' -or $modular -match 'Build-IisPackage|tune-pg'){
     throw 'Modular-only or explicit-force selection was lost.'
@@ -36,10 +42,18 @@ if($all -notmatch 'tune-pg' -or $all -notmatch 'install-windows-client' -or $all
 if($all -notmatch 'desktop-uci.ps1.*-Publish' -or $web -match 'desktop-uci.ps1'){
     throw 'UCI connector publication must follow UCI component selection and leave web-only delivery independent.'
 }
-if($all.IndexOf('Migrate the installed modular substrate') -le $all.IndexOf('Build selected components, compose and activate IIS') -or
-   $all.IndexOf('Package modular Native, Engine and MCP') -le $all.IndexOf('Build selected components, compose and activate IIS') -or
-   $all.IndexOf('Verify selected installed components') -le $all.IndexOf('Migrate the installed modular substrate')){
-    throw 'Modular database update must follow extension installation and precede installed verification.'
+# The Operations host installs and rebinds the extension. IIS starts the
+# installed modular reader during publication and must see its new ABI.
+$previous=-1
+foreach ($step in 'Build and install Laplace PostgreSQL extension',
+                  'Reset PostgreSQL extension paths and rebind functions',
+                  'Package modular Native, Engine and MCP',
+                  'Build selected components, compose and activate IIS',
+                  'Migrate the installed modular substrate',
+                  'Verify selected installed components') {
+    $position=$all.IndexOf($step)
+    if ($position -le $previous) { throw "Missing or out-of-order delivery step: $step" }
+    $previous=$position
 }
 if($modular -notmatch 'install-windows-client.*-ConfigureDatabase' -or $all -notmatch 'install-windows-client.*-ConfigureDatabase'){
     throw 'The host deployment must select server-local caches before client compatibility verification.'
