@@ -70,7 +70,7 @@ dispatch_and_watch() {    # repository, then the workflow and its inputs
   if [[ "$wait" == 1 ]]; then
     run=$(printf '%s\n' "$output" | sed -n 's|.*/actions/runs/\([0-9][0-9]*\).*|\1|p')
     [[ -n "$run" ]] || { echo "GitHub returned no run ID; inspect gh run list --repo $repository" >&2; exit 1; }
-    gh run watch "$run" --repo "$repository" --exit-status --interval 10
+    node "$here/audit/watch-run.mjs" "$repository" "$run"
   fi
   exit 0
 }

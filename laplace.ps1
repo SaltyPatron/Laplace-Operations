@@ -214,7 +214,7 @@ if ($Operation -eq 'storage') {
         Write-Output $dispatch
         if($Wait){
             if($dispatch -notmatch '/actions/runs/(\d+)'){throw 'GitHub accepted cleanup without returning a run ID. Use laplace-ops runs.'}
-            & gh run watch $Matches[1] --repo $Repository --exit-status --interval 10
+            & node "$PSScriptRoot/audit/watch-run.mjs" $Repository $Matches[1]
             exit $LASTEXITCODE
         }
         exit 0
@@ -453,7 +453,7 @@ if ($Operation -eq 'db') {
     $text = $output -join "`n"
     Write-Output $text
     if ($Wait -and $text -match '/actions/runs/(\d+)') {
-        & gh run watch $Matches[1] --repo $Repository --exit-status --interval 10
+        & node "$PSScriptRoot/audit/watch-run.mjs" $Repository $Matches[1]
         exit $LASTEXITCODE
     }
     exit 0
@@ -542,7 +542,7 @@ if ($Operation -in @('ingest','seed','sources','data')) {
     $output = & gh workflow run $workflow --repo 'SaltyPatron/Laplace-Operations' --ref main @ingestInputs 2>&1
     if ($LASTEXITCODE -ne 0) { throw ($output -join "`n") }
     $text = $output -join "`n"; Write-Output $text
-    if ($Wait -and $text -match '/actions/runs/(\d+)') { & gh run watch $Matches[1] --repo 'SaltyPatron/Laplace-Operations' --exit-status --interval 10; exit $LASTEXITCODE }
+    if ($Wait -and $text -match '/actions/runs/(\d+)') { & node "$PSScriptRoot/audit/watch-run.mjs" 'SaltyPatron/Laplace-Operations' $Matches[1]; exit $LASTEXITCODE }
     exit 0
 }
 if ($Operation -eq 'restart-iis') {
@@ -642,7 +642,7 @@ if ($Operation -eq 'components' -and $Target -eq 'cloud') {
         Write-Host 'The cloud runner will verify the selected release with AVX-512.'
     }
     if ($Target -eq 'production') {
-        Write-Host "Deploy ${Revision}: staging verification, package transfer, production verification."
+        Write-Host "Deploy $Revision through the cloud builder, staging verification and production activation."
     } else {
         Write-Host "Deploy ${Revision} to staging on hart-server."
     }
@@ -658,7 +658,7 @@ if ($Wait) {
         throw 'GitHub accepted the operation but did not return its run ID. Use ./laplace.ps1 runs to follow it.'
     }
     $runId = $Matches[1]
-    & gh run watch $runId --repo $Repository --exit-status --interval 10
+    & node "$PSScriptRoot/audit/watch-run.mjs" $Repository $runId
     $operationExit = $LASTEXITCODE
     if ($Operation -in 'status','verify') {
         . "$PSScriptRoot/laplace.env.ps1"
