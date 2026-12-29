@@ -48,7 +48,19 @@ try {
         $checks.preview=@("/v1/explore/entities/$dog/preview",$null,{param($r) $r.exists -and $r.id_hex -eq $dog -and $r.path_mask -cmatch '^[a-f0-9]{64}$'})
         $checks.writer=@('/v1/writer/choices/sense?q=dog',$null,{param($r) @($r|Where-Object {$_.id -eq '41aae90dbdd94bce0620714c6ed28523' -and ($_.parts -join '/') -ceq 'dog/eng/i46360'}).Count -eq 1})
         $checks.chess=@('/chess/bestmove',@{fen='rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';depth=2;substrate=$true},{param($r) $r.depth -eq 2 -and $r.nodes -gt 0 -and $r.pv[0] -ceq $r.uci -and $r.uci -cmatch '^([a-h]2[a-h][34]|[bg]1[acfh]3)$'})
-        $checks.arena=@('/v1/arena/combine',@{a='dog';b='cat'},{param($r) $r.side_a.witnessed -and $r.side_b.witnessed -and $r.side_a.id_hex -eq $dog -and $r.side_b.id_hex -ne $dog -and $r.novel_merkle_id -cmatch '^[a-f0-9]{32}$'})
+        $checks.arena=@('/v1/arena/combine',@{a='dog';b='cat'},{
+            param($r)
+            $links=@($r.bridges | Where-Object source -eq 'response_field')
+            $unproven=@($links | Where-Object {
+                $_.claim_id_a -cnotmatch '^[a-f0-9]{32}$' -or $_.claim_id_b -cnotmatch '^[a-f0-9]{32}$' -or
+                !$_.relation_a -or !$_.relation_b -or $_.witnesses -lt 1
+            })
+            $r.side_a.witnessed -and $r.side_b.witnessed -and $r.side_a.id_hex -eq $dog -and
+            $r.side_b.id_hex -ceq 'b4bd770af8b4e2fcea31236c91491f7a' -and $r.novel_merkle_id -cmatch '^[a-f0-9]{32}$' -and
+            $links.Count -gt 0 -and !$unproven.Count -and $r.synthesis_firmware -eq 'constructive' -and
+            ![string]::IsNullOrWhiteSpace($r.synthesis_summary) -and $r.shares_total_bp -eq 10000 -and
+            ($r.shares | Measure-Object -Property share_bp -Sum).Sum -eq 10000
+        })
         $checks.challenge=@('/v1/arena/challenge?mode=highway_race&seed=desktop-qualification',$null,{
             param($r)
             $r.mode -ceq 'highway_race' -and $r.start.id -cmatch '^[a-f0-9]{32}$' -and
