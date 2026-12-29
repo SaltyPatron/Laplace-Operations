@@ -36,6 +36,17 @@ if($modular -notmatch 'deploy-client\.py.*--schema .*[\\/]db[\\/]schema' -or
     throw 'The modular migration must select and fingerprint both schema files independently of web delivery.'
 }
 $all=Plan all
+$postgres=Plan postgres
+if($engine -notmatch 'Reconcile application and substrate from installed migrations' -or
+   $modular -notmatch 'Reconcile database even when package inputs match' -or
+   $web -match 'Reconcile application|Reconcile database'){
+    throw 'Data reconciliation must follow selected migration owners even for unchanged inputs.'
+}
+if($postgres -notmatch 'install-windows-client.*-ConfigureDatabase' -or
+   $postgres -notmatch 'rebind-current.sql' -or
+   $postgres.IndexOf('Package modular Native') -ge $postgres.IndexOf('Build selected components')){
+    throw 'PostgreSQL delivery must reconcile the extension before publishing IIS consumers.'
+}
 if($all -notmatch 'tune-pg' -or $all -notmatch 'install-windows-client' -or $all -notmatch 'Build-IisPackage'){
     throw 'Full delivery lost a component owner.'
 }

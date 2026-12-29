@@ -68,7 +68,7 @@ if(@($selected | Where-Object {$_ -notin $valid}).Count){throw "Unknown componen
 if($selected.Contains('modular-web')){throw 'modular-web (Laplace-MCP/web) is retired; deploy the unified product UI with -Components web (or all).'}
 if($selected.Contains('all')){foreach($name in $valid | Where-Object {$_ -notin @('all','modular-web')}){$null=$selected.Add($name)};$null=$selected.Remove('all')}
 if($selected.Contains('native')){foreach($name in $valid | Where-Object {$_ -notin @('all','modular-web')}){$null=$selected.Add($name)}}
-if($selected.Contains('postgres')){foreach($name in 'native','api','cli','uci','migrations','web'){$null=$selected.Add($name)}}
+if($selected.Contains('postgres')){foreach($name in 'modular','native','api','cli','uci','migrations','web'){$null=$selected.Add($name)}}
 if($selected.Contains('api')){$null=$selected.Add('web')}
 $mono=@($selected | Where-Object {$_ -notin @('modular','modular-web')} | Sort-Object)
 $modular=if($selected.Contains('modular')){Get-DesktopClientDeclaration $ModularInstallation}else{$null}
@@ -81,7 +81,7 @@ $clientInputs=$packageInputs+@('Laplace-Operations:installation/windows_packages
 if($selected.Contains('postgres')){
     $steps+=@{name='Apply and verify PostgreSQL tuning';script="$operations/tune-pg.ps1";arguments=@();inputs=$opsEnv+@('Laplace-Operations:tune-pg.ps1','Laplace-Operations:installation/gin-pending-list-limit',"Laplace-Operations:$hostOperator",'Salty-Suite')}
     $steps+=@{name='Build and install Laplace PostgreSQL extension';script="$operations/build.ps1";arguments=@('install','-ExtensionOnly');inputs=$packageInputs+@('Laplace-Native','Laplace-postgres','Laplace-Operations:build.ps1','Laplace-Operations:native-package.ps1')}
-    $steps+=@{name='Reset PostgreSQL extension paths and rebind functions';script="$PSScriptRoot/Reset-PgExtensionPaths.ps1";arguments=@();inputs=$opsEnv+@('Laplace-Native','Laplace-postgres','Laplace-Operations:installation/Reset-PgExtensionPaths.ps1',"Laplace-Operations:$hostOperator")}
+    $steps+=@{name='Reset PostgreSQL extension paths and rebind functions';script="$PSScriptRoot/Reset-PgExtensionPaths.ps1";arguments=@();inputs=$opsEnv+@('Laplace-Native','Laplace-postgres','Laplace-Operations:installation/Reset-PgExtensionPaths.ps1','Laplace-Operations:installation/rebind-current.sql',"Laplace-Operations:$hostOperator")}
 }
 if($selected.Contains('modular')){
     $arguments=@('-Installation',$ModularInstallation,'-ConfigureDatabase');if($Force){$arguments+='-Force'}
@@ -106,7 +106,7 @@ if($selected.Contains('modular')){
             throw "Missing substrate SQL before deployment: $path"
         }
     }
-    $steps+=@{name='Migrate the installed modular substrate, select server-local caches and grant its readers';command='python';arguments=@('-B',"$PSScriptRoot/deploy-client.py",'--configuration',$modular.operator_client.configuration,'--schema',$schema,'--psql',(Join-Path $env:LAPLACE_PG_DIR 'bin/psql.exe'));selection='modular';inputs=$schemaInputs+@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:installation/deploy-client.py','Laplace-Operations:installation/client.py','Laplace-Operations:installation/database.py')}
+    $steps+=@{name='Migrate the installed modular substrate, select server-local caches and grant its readers';command='python';arguments=@('-B',"$PSScriptRoot/deploy-client.py",'--configuration',$modular.operator_client.configuration,'--schema',$schema,'--psql',(Join-Path $env:LAPLACE_PG_DIR 'bin/psql.exe'));selection='modular';reconcile=$true;inputs=$schemaInputs+@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:installation/deploy-client.py','Laplace-Operations:installation/client.py','Laplace-Operations:installation/database.py')}
 }
 if($selected.Contains('uci')){
     $steps+=@{name='Publish the desktop UCI connector and bind its engine to the selected local substrate';script="$PSScriptRoot/desktop-uci.ps1";arguments=@('-IisInstallation',$installation,'-Publish');inputs=$opsEnv+@('Laplace:app','Laplace-UCI','Laplace-Operations:installation/desktop-uci.ps1','Laplace-Operations:installation/storage.ps1','Laplace-Operations:development')}
@@ -122,6 +122,10 @@ if ($Plan) {
         $invocation=if($steps[$i].command){'"'+$steps[$i].command+'"'}else{'pwsh -NoProfile -File "'+$steps[$i].script+'"'}
         Write-Host ('  '+$invocation+' '+($steps[$i].arguments -join ' '))
         if ($steps[$i].inputs) { Write-Host ('  Inputs: '+($steps[$i].inputs -join ', ')) }
+        if ($steps[$i].reconcile) { Write-Host '  Reconcile database even when package inputs match.' }
+        if ($steps[$i].component_receipt -and $selected.Contains('migrations')) {
+            Write-Host '  Reconcile application and substrate from installed migrations if the IIS package is unchanged.'
+        }
     }
     Write-Host 'Plan only. Installation access and live checks have not run.'
     exit 0
@@ -271,11 +275,33 @@ try {
         Write-Host "`n[$($i+1)/$($steps.Count)] $($step.name)" -ForegroundColor Cyan
         $digest = if ($step.inputs -and -not $Force -and -not $Package) { Get-StepDigest $step } else { $null }
         $record.inputs_digest = $digest
-        $unchanged = $digest -and $digests[$step.name] -eq $digest
+        # A file digest can establish package reuse but cannot establish
+        # the state of a restored database, grants or server cache settings.
+        $unchanged = -not $step.reconcile -and $digest -and $digests[$step.name] -eq $digest
         $selectionKey = "selection:$($step.name)"
         if ($unchanged -and $step.selection) {
             try { $unchanged = $digests[$selectionKey] -ceq (Get-StepSelection $step.selection) }
             catch { $unchanged = $false }
+        }
+        if ($unchanged -and $step.component_receipt -and $selected.Contains('migrations')) {
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            $record.package='unchanged'
+            $record.databases=@()
+            foreach ($database in 'application','substrate') {
+                & pwsh -NoProfile -File "$source/deploy/windows/Invoke-IisDatabase.ps1" -Installation $installation -Database $database -Operation migrate 2>&1 |
+                    Tee-Object -FilePath $log -Append | Out-Host
+                $record.exit_code=$LASTEXITCODE
+                $record.finished_utc=[DateTime]::UtcNow.ToString('o')
+                $record.seconds=[math]::Round($clock.Elapsed.TotalSeconds,2)
+                if ($record.exit_code) {
+                    $record.status='failed'
+                    throw "Installed $database migration failed. Log: $log"
+                }
+                $record.databases+=$database
+            }
+            $record.status='passed'
+            Write-Host "Unchanged IIS package. Reconciled $($record.databases -join ' and ') in $($record.seconds)s."
+            continue
         }
         if ($unchanged) {
             $record.status = 'unchanged'; $record.finished_utc = [DateTime]::UtcNow.ToString('o'); $record.seconds = 0; $record.exit_code = 0

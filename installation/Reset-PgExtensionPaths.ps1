@@ -2,9 +2,9 @@
 <#
   Mirrors deploy.sh's reset_extension_paths safeguard for Windows PostgreSQL deployments.
   build.ps1 install places Laplace-postgres in $env:LAPLACE_PG_DIR ($system/$libdir).
-  Before resetting cluster/database path overrides, rebind existing laplace extension C
-  functions to the newly installed module_pathname while fallback library directories remain
-  resolvable; then idempotently reset cluster (ALTER SYSTEM) and database (ALTER DATABASE)
+  Rebind same-version module rebuilds while fallback directories remain resolvable.
+  A change of version is activated by the Engine's transactional extension update.
+  Reset cluster (ALTER SYSTEM) and database (ALTER DATABASE)
   extension_control_path and dynamic_library_path overrides so stale prefixes never shadow it.
 #>
 [CmdletBinding()]
@@ -66,12 +66,17 @@ function Invoke-PsqlFile([string]$Connection, [string]$Sql, [hashtable]$Variable
 }
 
 $mod = $null
+$requestedVersion = $null
 $controlPath = Join-Path $env:LAPLACE_PG_DIR 'share\extension\laplace.control'
 if (Test-Path -LiteralPath $controlPath -PathType Leaf) {
     $controlText = [IO.File]::ReadAllText($controlPath)
     if ($controlText -match "(?m)^\s*module_pathname\s*=\s*'([^']+)'") {
         $mod = $Matches[1]
     }
+    if ($controlText -cnotmatch "(?m)^\s*default_version\s*=\s*'([a-f0-9]{16})'" -or -not $mod) {
+        throw 'The installed Laplace control has no valid version and module.'
+    }
+    $requestedVersion=$Matches[1]
 }
 
 $dbExists = $false
@@ -96,17 +101,10 @@ if ($mod -and $dbExists) {
         }
     }
     $sessionLibPath = ($libParts -join ';').Replace("'", "''")
-    $rebindSql = @"
-SET dynamic_library_path = '$sessionLibPath';
-SELECT format(
-  'CREATE OR REPLACE FUNCTION %I.laplace_restore_function_bindings() RETURNS void LANGUAGE c AS %L, %L; SELECT %I.laplace_restore_function_bindings();',
-  n.nspname, :'mod', 'laplace_restore_function_bindings', n.nspname
-)
-FROM pg_extension e
-JOIN pg_namespace n ON n.oid = e.extnamespace
-WHERE e.extname = 'laplace' \gexec
-"@
-    $null = Invoke-PsqlFile -Connection $targetConn -Sql $rebindSql -Variables @{ mod = $mod }
+    $rebindSql = "SET dynamic_library_path = '$sessionLibPath';" + [Environment]::NewLine +
+        [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'rebind-current.sql'))
+    Invoke-PsqlFile -Connection $targetConn -Sql $rebindSql -Variables @{ mod=$mod; requested_version=$requestedVersion } -TuplesOnly |
+        ForEach-Object { if ("$_".Trim()) { Write-Host "$_" } }
 }
 
 $resetSql = @"
@@ -117,4 +115,4 @@ SELECT format('ALTER DATABASE %I RESET extension_control_path', datname) FROM pg
 SELECT format('ALTER DATABASE %I RESET dynamic_library_path', datname) FROM pg_database WHERE datname = :'db' \gexec
 "@
 $null = Invoke-PsqlFile -Connection $maintConn -Sql $resetSql -Variables @{ db = $db }
-Write-Host "PostgreSQL extension paths reset (cluster + database '$db')$(if ($mod -and $dbExists) { "; rebound laplace functions to $mod" } else { '' })."
+Write-Host "PostgreSQL extension paths reset (cluster + database '$db')."

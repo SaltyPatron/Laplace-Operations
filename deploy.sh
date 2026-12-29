@@ -114,7 +114,7 @@ laplace_step build      "$here/build.sh" install
 
 # build.sh install placed Laplace-postgres in $LAPLACE_PG_DIR ($system/$libdir).
 # Clear any per-database override (such as an older monorepo prefix) that would shadow it,
-# and rebind existing extension functions to the newly installed module before ALTER EXTENSION UPDATE.
+# and keep version transitions atomic until ALTER EXTENSION UPDATE.
 reset_extension_paths() {
   [ -n "$db" ] || return 0
   mod=$(sed -n "s/^module_pathname *= *'\([^']*\)'.*/\1/p" "$LAPLACE_PG_DIR/share/extension/laplace.control" 2>/dev/null | head -1)
@@ -126,19 +126,11 @@ SQL
     )
   fi
   if [ "$present" = 1 ]; then
-    # Rebind existing C functions to the newly installed $libdir module BEFORE resetting
-    # dynamic_library_path, so old type input functions (e.g. blake3_in in /opt/laplace/...)
-    # stay resolvable while laplace_restore_function_bindings() rewrites pg_proc.
-    psql -X "$LAPLACE_CONNINFO" -v ON_ERROR_STOP=1 -v mod="$mod" -q <<'SQL'
-SET dynamic_library_path = '$libdir:/opt/laplace/lib/postgresql/18';
-SELECT format(
-  'CREATE OR REPLACE FUNCTION %I.laplace_restore_function_bindings() RETURNS void LANGUAGE c AS %L, %L; SELECT %I.laplace_restore_function_bindings();',
-  n.nspname, :'mod', 'laplace_restore_function_bindings', n.nspname
-)
-FROM pg_extension e
-JOIN pg_namespace n ON n.oid = e.extnamespace
-WHERE e.extname = 'laplace' \gexec
-SQL
+    requested=$(sed -n "s/^default_version *= *'\([a-f0-9]\{16\}\)'.*/\1/p" "$LAPLACE_PG_DIR/share/extension/laplace.control")
+    [ -n "$requested" ] || { echo 'Invalid Laplace extension version' >&2; return 1; }
+    psql -X "$LAPLACE_CONNINFO" -v ON_ERROR_STOP=1 -v mod="$mod" -v requested_version="$requested" -q \
+      -c "SET dynamic_library_path = '\$libdir:/opt/laplace/lib/postgresql/18'" \
+      -f "$here/installation/rebind-current.sql"
   fi
   psql -X "$(echo "$LAPLACE_CONNINFO" | sed 's/dbname=[^ ]*/dbname=postgres/')" -v ON_ERROR_STOP=1 -v db="$db" -q <<'SQL'
 SELECT format('ALTER DATABASE %I RESET extension_control_path', datname) FROM pg_database WHERE datname = :'db' \gexec
