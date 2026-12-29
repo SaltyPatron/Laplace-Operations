@@ -25,6 +25,18 @@ def read(path):
     return path.read_text().strip() if path.is_file() else None
 
 
+def connector_digest(directory):
+    files = {}
+    for path in directory.rglob('*'):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            return None
+        if path.is_file():
+            files[path.relative_to(directory).as_posix()] = digest(path)
+    if not {'laplace-uci-connect', 'laplace-uci-connect.dll', 'revision.txt'} <= files.keys():
+        return None
+    return hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
 def database():
     query = """
     SELECT json_build_object('database',current_database(),'oid',db.oid,'server',current_setting('server_version'),
@@ -81,13 +93,16 @@ for unit in services:
                    'MainPID', '-p', 'ActiveEnterTimestamp')
     units[unit] = dict(line.split('=', 1) for line in data.splitlines())
 connector = Path('/opt/laplace-uci/releases/current')
+selected = connector.resolve()
+payload = connector_digest(root / 'uci-connector')
 report = dict(host=host, product=read(root / '.laplace-source-revision'),
               web=read(root / 'wwwroot/.laplace-web-source-revision'),
               operations=read(root / '.laplace-operations-revision'), services=units,
               receipt=digest(receipt), damaged=errors, lock=digest(root / '.laplace-components.tsv'),
-              connector=connector.resolve().name,
-              connectorMatches=all(digest(connector / f) and digest(connector / f) == digest(root / 'uci-connector' / f)
-                                   for f in ['laplace-uci-connect', 'laplace-uci-connect.dll', 'revision.txt']),
+              connector=selected.name, connectorDigest=payload, connectorPath=str(selected),
+              connectorMatches=bool(payload and connector.is_symlink() and
+                                    selected.parent == connector.parent / ('sha256-' + payload) and
+                                    connector_digest(selected) == payload and connector.resolve() == selected),
               libraries={name: {part: digest(root / part / name)
                                 for part in ['.', 'cli', 'mcp-runtime', 'uci', 'lichess-runtime', 'migrations']}
                          for name in ['liblaplace.so', 'liblaplace_engine_abi.so']},
