@@ -73,7 +73,8 @@ class Operator(unittest.TestCase):
     def test_recent_runs_cover_every_declared_delivery_repository(self):
         result, calls = self.invoke('runs')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(calls), 6)
+        self.assertEqual(len(calls), 7)
+        self.assertIn('SaltyPatron/Laplace-UCI', [call[3] for call in calls])
         self.assertTrue(all(call[:2] == ['run', 'list'] for call in calls))
 
 

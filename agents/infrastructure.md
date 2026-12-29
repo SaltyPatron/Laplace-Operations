@@ -27,6 +27,20 @@ Some clients also register `laplace-code` at `/modular/mcp`. This is a separate 
 
 ## Delivery, continuity and recovery
 
+Use the deployment target to select the complete operation. `deploy desktop` resolves the Windows client, IIS package, PostgreSQL and verification from the local component graph. `deploy staging` and `deploy production` dispatch the product workflow. A production request first verifies the staging deployment and UCI connector. A request with `-QualifyCloud` (Linux `--qualify-cloud`) adds a leased build using that lock on hart-cloud, including a comparison of AVX-512 kernels with scalar results. Qualification does not point production at the cloud database. `-Plan` previews the selected work without dispatch and `-Wait` follows the owning workflow. Use the equivalent long options on Linux.
+
+Host provisioning and repair belong to `setup.sh` and the product's `deploy/linux/site-host.sh`. The site stage reconciles release permissions for an installed UCI service and checks the unprivileged publisher. A new connector host also needs its installation declaration, service identity and local secrets from Laplace-UCI. Routine delivery uses the deployment group and systemd path units. Keep the modular service's system filesystem read-only. Its private streams are created in the declared writable work directory.
+
+| Selection | Owner | Inspect |
+| --- | --- | --- |
+| Component revisions | Operations `.github/workflows/laplace.yml` | `components.lock.tsv` advances after installed modular activation, compatibility checks and reads. The product can request a components-only run. Inspect the linked run if qualification fails. |
+| PostgreSQL | Operations `deploy.sh`, product `deploy/linux/site.sh` | Compare `pg_extension`, the active control file, C bindings and the SHA-256 prefix of the selected module. The system installation uses `$libdir`. A product module can be selected through the database library path. Verify with a new session. |
+| Prepared inputs | Native and Engine | Tier 0, flags and layout, highway, chess, pull routes. PostgreSQL selects five caches. The flags layout travels with flags. Check database settings and digests against the installed release. |
+| Product | Laplace `.github/workflows/laplace.yml` and `promote-product.yml` | App and web revisions, component lock, runtime digest receipt, Native and Engine copies at the app root, CLI, managed MCP, migrations, UCI and Lichess. The connector is published independently from the same payload. Check its current link and service invocation. |
+| Active installations | `laplace-ops inventory --installed --json` | Compares GitHub main, lock, staging, production and live database state. A nonzero result identifies drift or missing evidence. The continuity probe requires a matching production socket and session on hart-server. Use the selected database's own verification after a deliberate traffic switch. |
+
+Component-only work is a maintenance operation. Desktop installs the modular client, staging verifies and records modular revisions without promoting the product, and cloud requests explicit product qualification. A normal deployment never requests a database drop or reseed.
+
 - On hart-server, Operations publishes a versioned modular package through `/hosting/laplace/modular/current`. Check `readlink -f /hosting/laplace/modular/current` and `/hosting/laplace/modular/current/bin/laplace --where`. Compare the resolved release, recipes, firmware, database and ROM fingerprint with `/opt/laplace/bin/laplace --where` when investigating differing results. Both installations can point to the same substrate while running different readers or decomposers.
 - Verify each surface separately. The Operations lock identifies staged components. For the product inspect the deployed app revision and its delivery run. For a hosted request inspect the selected upstream and runtime. For PostgreSQL check the bound module in `pg_proc.probin`. A change in one of these can leave the other three unchanged.
 

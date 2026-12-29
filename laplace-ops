@@ -3,12 +3,17 @@
 set -euo pipefail
 here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 operation=${1:-help}; shift || true
-target=local; wait=0; force=false; yes=0; json=0; arguments=()
+target=local; wait=0; force=false; yes=0; json=0; plan=0; qualify=0; arguments=()
 usage() {
   echo 'Laplace Operator CLI (laplace-ops) — canonical database: laplace'
   echo ''
   echo '  laplace-ops runs'
-  echo '  laplace-ops inventory [--published] [--json]   --published compares GitHub via gh'
+  echo '  laplace-ops deploy staging [--plan] [--wait]      Verify components, migrate, activate and check hart-server'
+  echo '  laplace-ops deploy production [--plan] [--wait]   Verify staging and promote its bundle to hart-prod'
+  echo '  laplace-ops components cloud [--wait]             Explicit isolated hart-cloud qualification'
+  echo '  Add --qualify-cloud to deploy for hardware qualification before promotion.'
+  echo '  Deploy coordinates components. Host setup runs on provisioning or repair.'
+  echo '  laplace-ops inventory [--installed|--published] [--json]'
   echo '  laplace-ops cloud status|inspect|provision-disk|acquire [-Minutes N]|release -Lease ID'
   echo '  laplace-ops cloud pin -Bucket NAME -Snapshot NEW.json'
   echo '  laplace-ops cloud plan|inspect|ingest [-Snapshot FILE.json]'
@@ -27,6 +32,8 @@ while (($#)); do
   case "$1" in
     --target|-Target) (($# >= 2)) || { usage >&2; exit 2; }; target=$2; shift 2 ;;
     --wait|-Wait) wait=1; shift ;;
+    --plan|-Plan) plan=1; shift ;;
+    --qualify-cloud|-QualifyCloud) qualify=1; shift ;;
     --force|-Force) force=true; shift ;;
     --yes|-Yes|-y) yes=1; shift ;;
     --json|-Json) json=1; shift ;;
@@ -38,9 +45,10 @@ while (($#)); do
   esac
 done
 if [[ "$operation" == help || "$operation" == --help || "$operation" == -h ]]; then usage; exit 0; fi
+if [[ "$qualify" == 1 && "$operation" != deploy ]]; then usage >&2; exit 2; fi
 if [[ "$operation" == runs ]]; then
   [[ "$target" == local && "$wait" == 0 && "$force" == false && ${#arguments[@]} == 0 ]] || { usage >&2; exit 2; }
-  for repository in Laplace Laplace-Native Laplace-postgres Laplace-Engine Laplace-MCP Laplace-Operations; do
+  for repository in Laplace Laplace-Native Laplace-postgres Laplace-Engine Laplace-MCP Laplace-UCI Laplace-Operations; do
     echo "$repository"
     gh run list --repo "${LAPLACE_GITHUB:-SaltyPatron}/$repository" --limit 3
   done
@@ -51,6 +59,10 @@ if [[ "$force" == true && ( "$operation" != components || "$target" != staging )
 fi
 if [[ "$yes" == 1 && "$operation" != seed ]]; then echo '--yes confirms seed only; nothing was run' >&2; exit 2; fi
 if [[ "$json" == 1 && "$operation" != sources ]]; then echo '--json applies to sources only; nothing was run' >&2; exit 2; fi
+if [[ $plan == 1 ]]; then
+  [[ $operation == deploy && ( $target == staging || $target == production ) && ${#arguments[@]} == 0 ]] || { usage >&2; exit 2; }
+  exec node "$here/audit/release-plan.mjs" "$target" "${LAPLACE_GITHUB:-SaltyPatron}/Laplace" main "$qualify"
+fi
 dispatch_and_watch() {    # repository, then the workflow and its inputs
   local repository=$1 output run; shift
   output=$(gh workflow run "$@" --repo "$repository" --ref main)
@@ -141,10 +153,15 @@ if [[ "$target" != local ]]; then
       dispatch=(product-operator.yml -f "target=$target" -f "operation=$mode") ;;
     components)
       [[ "$target" != production ]] || { echo 'Production receives verified application packages; no build was dispatched' >&2; exit 2; }
-      repository="${LAPLACE_GITHUB:-SaltyPatron}/Laplace-Operations"
-      dispatch=(laplace.yml -f drop=false -f reseed=false -f "rebuild_runtime=$force") ;;
+      if [[ "$target" == cloud ]]; then
+        dispatch=(product-operator.yml -f target=cloud -f operation=qualify-cloud)
+      else
+        repository="${LAPLACE_GITHUB:-SaltyPatron}/Laplace-Operations"
+        dispatch=(laplace.yml -f advance=true -f components_only=true -f drop=false -f reseed=false -f "rebuild_runtime=$force")
+      fi ;;
     *) usage >&2; exit 2 ;;
   esac
+  if [[ $qualify == 1 ]]; then dispatch+=(-f qualify_cloud=true); fi
   dispatch_and_watch "$repository" "${dispatch[@]}"
 fi
 case "$operation" in

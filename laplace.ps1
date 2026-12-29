@@ -25,6 +25,7 @@ param(
     [string]$Installation,
     [switch]$Yes,
     [switch]$Wait,
+    [switch]$QualifyCloud,
     [switch]$Plan,
     [string]$Components='all',
     [string]$Package,
@@ -66,6 +67,8 @@ if ($Help -or $Operation -in @('help','-h','--help','/?') -or ($RemainingArgs | 
         switch ($token.ToLowerInvariant()) {
             { $_ -in @('--yes','-y','yes') } { $Yes = $true }
             { $_ -in @('--wait','-w','wait') } { $Wait = $true }
+            '--plan' { $Plan = $true }
+            '--qualify-cloud' { $QualifyCloud = $true }
             { $_ -in @('desktop','staging','production','cloud') } {
                 $Target = $_
                 $PSBoundParameters['Target'] = $_
@@ -94,6 +97,16 @@ if ($Operation -notin $validOperations) {
 if ($Operation -eq 'help') {
     @'
 Laplace Operator & Developer CLI (laplace-ops) — canonical database: 'laplace'
+
+DEPLOY A RELEASE
+  deploy desktop [-Plan]          Resolve local dependencies, migrate, activate and verify
+  deploy staging [-Wait]          Verify components and install the product on hart-server
+  deploy production [-Wait]       Verify staging and promote its sealed bundle to hart-prod
+  Add -QualifyCloud to a hosted deploy to exercise the same lock on hart-cloud before promotion.
+  components cloud [-Wait]        Explicit isolated hart-cloud qualification, no traffic switch
+  inventory -Installed [-Json]    Compare both installed releases, services and the active database
+  Add -Plan to preview a deployment without dispatch. Host setup runs on provisioning or repair.
+  Deploy owns component selection. Use components alone only for a modular install or qualification.
 
 EVERYDAY COMMANDS
   laplace-ops inventory [-Json]       Inspect checkout references, workflows and acceptance coverage offline
@@ -131,21 +144,27 @@ ADVANCED / LOCAL DEVELOPMENT (http://localhost:5187 & https://dev.hartonomous.co
     postgres and native also select server extension work.
   laplace-ops restart-iis | repair-postgres [-Plan]
   laplace-ops configure-development | enroll-development
-  laplace-ops components desktop | staging [-Force]
+  laplace-ops components desktop     Install only the desktop modular client
+  laplace-ops components staging [-Force]   Activate and verify the modular stack without product promotion
   laplace-ops clients [verify] [-Json] | storage [clean] [-Json] | clean [-Json]
 '@ | Write-Host
     exit 0
 }
+if ($QualifyCloud -and ($Operation -ne 'deploy' -or $Target -notin 'staging','production')) {
+    throw '-QualifyCloud requires deploy staging or deploy production.'
+}
 if ($Published -and $Operation -notin 'inventory','cloud') { throw '-Published applies to inventory or cloud' }
 if ($Operation -in 'inventory','cloud') {
     $allowed=@('Operation','RemainingArgs')
-    if ($Operation -eq 'cloud') { $allowed+=@('CloudAction','Minutes','Lease','Snapshot','Bucket','Published','Source') } else { $allowed+=@('Json','Published') }
+    if ($Operation -eq 'cloud') { $allowed+=@('CloudAction','Minutes','Lease','Snapshot','Bucket','Published','Source') } else { $allowed+=@('Json','Published','Installed') }
     foreach ($option in $PSBoundParameters.Keys) {
         if ($option -notin $allowed) { throw "$option is not valid for $Operation" }
     }
     if ($Operation -eq 'inventory') {
-        if ($RemainingArgs.Count) { throw 'inventory takes only -Published and -Json' }
+        if ($RemainingArgs.Count) { throw 'inventory accepts -Installed or -Published, plus -Json' }
+        if ($Installed -and $Published) { throw 'Installed inventory already checks published revisions.' }
         $options=@()
+        if ($Installed) { $options+='--installed' }
         if ($Published) { $options+='--published' }
         if ($Json) { $options+='--json' }
         & node "$PSScriptRoot/audit/operations.mjs" @options
@@ -174,8 +193,13 @@ if($Force -and -not(($Target -eq 'desktop' -and $Operation -in @('deploy','build
 }
 if($Package -and -not($Target -eq 'desktop' -and $Operation -eq 'deploy')){throw '-Package selects a prepared desktop deployment; no operation was run.'}
 if($Installed -and -not($Target -eq 'desktop' -and $Operation -eq 'verify')){throw '-Installed selects desktop runtime verification; no operation was run.'}
+if ($Plan -and $Operation -eq 'deploy' -and $Target -in 'staging','production') {
+    if ($SourcePath) { throw '-SourcePath applies only to desktop.' }
+    & node "$PSScriptRoot/audit/release-plan.mjs" $Target $Repository $Revision ([int]$QualifyCloud.IsPresent)
+    exit $LASTEXITCODE
+}
 if ($Plan -and -not ($Operation -in 'deploy','repair-postgres' -and $Target -eq 'desktop')) {
-    throw '-Plan is supported by deploy and repair-postgres on desktop; no operation was run.'
+    throw '-Plan is supported by deploy or desktop repair-postgres.'
 }
 if ($Operation -in @('prepare','build','test','run','start','stop','logs','configure-development','enroll-development','restart-iis','repair-postgres') -and $Target -ne 'desktop') {
     throw "$Operation runs on desktop; target '$Target' is not supported. Use deploy to install a deployment target."
@@ -595,7 +619,7 @@ if ($Operation -eq 'runs') {
         & gh run list --repo $Repository --limit 12
         exit $LASTEXITCODE
     }
-    foreach ($repo in @('SaltyPatron/Laplace','SaltyPatron/Laplace-Operations','SaltyPatron/Laplace-Native','SaltyPatron/Laplace-postgres','SaltyPatron/Laplace-Engine','SaltyPatron/Laplace-MCP')) {
+    foreach ($repo in @('SaltyPatron/Laplace','SaltyPatron/Laplace-Operations','SaltyPatron/Laplace-Native','SaltyPatron/Laplace-postgres','SaltyPatron/Laplace-Engine','SaltyPatron/Laplace-MCP','SaltyPatron/Laplace-UCI')) {
         Write-Host "=== $repo ===" -ForegroundColor Cyan
         & gh run list --repo $repo --limit 4
     }
@@ -603,14 +627,17 @@ if ($Operation -eq 'runs') {
 }
 $workflow = 'product-operator.yml'
 $inputs = @('-f',"operation=$Operation",'-f',"target=$Target")
-if ($Operation -eq 'components') {
+if ($Operation -eq 'components' -and $Target -eq 'cloud') {
+    $inputs = @('-f','operation=qualify-cloud','-f','target=cloud')
+} elseif ($Operation -eq 'components') {
     if ($Target -eq 'production') { throw 'Use deploy for public production delivery; components supports staging and on-demand cloud-host verification.' }
     if (-not $PSBoundParameters.ContainsKey('Repository')) { $Repository = 'SaltyPatron/Laplace-Operations' }
     $workflow = 'laplace.yml'
-    $inputs = @('-f','advance=true','-f','drop=false','-f','reseed=false')
+    $inputs = @('-f','advance=true','-f','drop=false','-f','reseed=false','-f','components_only=true')
     if ($Force) { $inputs += @('-f','rebuild_runtime=true') }
     Write-Host "Verify component deployment from $Revision on $Target."
 } elseif ($Operation -eq 'deploy') {
+    if ($QualifyCloud) { $inputs += @('-f','qualify_cloud=true') }
     if ($Target -eq 'production') {
         Write-Host "Deploy ${Revision}: staging verification, package transfer, production verification."
     } else {

@@ -53,7 +53,7 @@ These are the patterns that keep re-entering the code. Each one makes a local ch
 | Binary cliffs: mean-relative cutoffs, fixed top-k, `df > fan` switches, hub flags, closed-class POS lists that route to different code paths | A small change in the prompt flips the whole strategy, producing answers that appear and disappear for paraphrases. | Continuous measures (self-information, standing confidence, coverage of weighted obligations) with parameters declared in firmware. Similar inputs must produce similar outcomes. |
 | Outcomes that depend on wall-clock time, server load or thread count | The same prompt on the same substrate gives different answers under concurrent ingest. | Bound work in deterministic units (probes, rows, hops, tokens). A wall-clock limit may fail the request as an explicit timeout; it may not select a different answer. |
 | Intent classifiers, templates, dataset-specific answer chains, hardcoded relation names in C | Pattern matching replaces the mechanism. | Firmware opcodes over generic attestation/trajectory operators. |
-| Chunking (`MaxLines`, sliding windows) | Destroys the DAG. | Lossless decomposition from codepoint to trunk. |
+| Replacing a document or turn with independent chunks | Loses ordered context and identity. | Preserve the entire DAG from codepoint to trunk. Probe overlapping ordered prompt spans, including multiword subprompts, with positions and separators intact. |
 | Storing raw weights, treating model tokens as non-text | Models must assimilate into the same handles. | Transient reduction to text-entity circuits and standings (`raw_weight_bytes_retained = 0`). |
 | Narrowing scope to make a check pass (dropping inputs, special-casing a test prompt, disabling a path, weakening an assertion) | The check passes while the system no longer works. | Fix the mechanism or report the failure. |
 | Silent fallback (serial instead of parallel, re-parse instead of stream, default instead of requested parameter) | Defects hide for months as slowness or wrong answers. | Every degraded path is reported in the receipt or log and fails its test. |
@@ -150,6 +150,20 @@ Laplace is independent and unreleased. Production is an environment for release 
 - **hart-cloud** (`100.103.255.122`). GCP production substrate target and on-demand AVX-512 qualification VM. Production can use hart-server while hart-cloud is offline. Verify the deployed connection, active sockets and database before asserting which serves traffic. Starting the VM alone does not switch it.
 - **Delivery.** Self-hosted GitHub Actions stage and verify before promotion. Compare `Laplace/.github/workflows/{laplace,verify}.yml`, `Laplace-Operations/.github/workflows/laplace.yml`, `Laplace-Operations/components.lock.tsv` and installed releases. CLI and product revisions can differ.
 - **Historical design record** (optional, may be superseded): `E:\Repositories\Laplace\Laplace_Archive\Laplace-Wiki\` — `Repositories/Laplace/docs/{INVENTION,INVENTIONS}.md`, `Sequence/Conflicts.md` (Decided items), `Architecture.md`, `Reference/*.md`, `Sequence/*.md`.
+
+### Release inventory
+
+| Repository | Delivered surface | Evidence to check |
+| --- | --- | --- |
+| Laplace-Native | Native library, generated bindings, mask and trust manifests, Tier 0, flags and highway | Native revision, generated C# input, shared library exports, prepared file digests and flags layout |
+| Laplace-postgres | PG18 module, control, installation SQL, storage verifier and reconciliation SQL | Database identity, extension version, every C routine and overload, bound module bytes and settings in a fresh connection |
+| Laplace-Engine | Native CLI, shared Engine ABI, SQL catalog, recipes, firmware, chess cache and pull routes | Compiled SQL templates and exports, resolved paths, verified engine data alongside each package |
+| Laplace-MCP | Native transport and lpm reader | Separate native executable and modular service. Managed MCP ships with Laplace |
+| Laplace-UCI | Connector, host declarations and publisher | Match its service invocation and current release to the locked connector. The managed chess engine is a different executable |
+| Laplace | API, web, managed MCP and CLI, migrations, UCI engine, Lichess controller, packaged native readers | App and web revisions, applied substrate and app schemas, six copies of Native and Engine libraries, service restarts, public readback |
+| Laplace-Operations | Build, component selection, activation, host configuration, verification, cloud and recovery tools | Verified component lock including external Salty-Suite, modular release, product receipt, live routing and database readback |
+
+Use `pwsh Laplace-Operations/laplace.ps1 inventory -Installed -Json` for the running release comparison and `inventory -Published` for repository coverage. Use the selected Engine's `ingest --catalog` for current source and format declarations. A declared source does not prove ingestion. Check its witness and admitted paths. See `Laplace-Operations/agents/infrastructure.md` for promotion, service ownership and continuity.
 
 ## 13. Working method
 

@@ -683,8 +683,12 @@ site(){ part site
   if [ -n "$missing" ]; then apt-get update -q >/dev/null; DEBIAN_FRONTEND=noninteractive apt-get install -y -q $missing >/dev/null; say "installed" "$(echo $missing)"; else say "site packages" "all present"; fi
   say "site toolchain" "dotnet $(dotnet --version 2>/dev/null || echo MISSING), node $(node --version 2>/dev/null || echo MISSING), nginx $(nginx -v 2>&1 | sed 's|.*/||'), gh $(gh --version 2>/dev/null | sed -n '1s/.* \([0-9.]*\) .*/\1/p')"
   m=${LAPLACE_MONOREPO:-$LAPLACE_SRC/Laplace}; s=$m/deploy/linux/site-host.sh
-  [ -f "$s" ] || { say "site" "no $s: git clone https://github.com/$LAPLACE_GITHUB/Laplace $m"; return 0; }
+  [ -f "$s" ] || { say "site" "missing host installer $s"; return 1; }
   bash "$s"
+  # Exercise the same readiness check that precedes delivery, unprivileged.
+  if [[ -d /opt/laplace-uci/releases || -e /etc/systemd/system/laplace-mono-uci-restart.path ]]; then
+    runuser -u "${LAPLACE_AGENT_USER:-laplace-runner}" -- bash "$m/deploy/linux/check-publisher.sh"
+  fi
 }
 # The repositories' agents: one runner for every repository with a self-hosted workflow (agents.sh, which fails its
 # status when one has none).

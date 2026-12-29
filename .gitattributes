@@ -6,3 +6,4 @@
 *.env           text eol=lf
 *.patch         text eol=lf
 toolchain/windows/icx-pgxs  text eol=lf
+laplace-ops     text eol=lf

@@ -92,10 +92,25 @@ export function inventory(root) {
 }
 if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   const args=process.argv.slice(2);
-  if (args.some(arg=>!['--json','--published'].includes(arg)) || new Set(args).size!==args.length)
-    throw Error('usage: inventory [--published] [--json]');
+  if (args.some(arg=>!['--json','--published','--installed'].includes(arg)) || new Set(args).size!==args.length ||
+      (args.includes('--published') && args.includes('--installed')))
+    throw Error('usage: inventory [--published|--installed] [--json]');
   const root=path.resolve(here,'../..');
-  if (args.includes('--published')) {
+  if (args.includes('--installed')) {
+    const {inspect} = await import('./installed-release.mjs');
+    const result = inspect();
+    if (args.includes('--json')) console.log(JSON.stringify(result));
+    else {
+      for (const [host, item] of Object.entries(result.hosts)) {
+        console.log(host, item.product, 'Operations', item.operations, 'UCI', item.connector);
+        for (const [unit, state] of Object.entries(item.services)) console.log(' ', unit, state.ActiveState, state.ActiveEnterTimestamp);
+        if (item.database) console.log(' ', item.database.database, item.database.extension, item.database.modules, item.database.bindings, 'C routines');
+      }
+      console.log('Production route', result.route?.route?.substrate, 'hart-cloud', result.route?.cloud_state);
+      console.log(result.errors.length ? result.errors.join('\n') : 'Installed releases match published product and component lock.');
+    }
+    if (result.errors.length) process.exitCode=1;
+  } else if (args.includes('--published')) {
     const report=publication(root,repositories);
     console.log(args.includes('--json') ? JSON.stringify(report) : summarizePublication(report));
     if (report.some(row=>row.error)) process.exitCode=1;

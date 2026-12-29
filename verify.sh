@@ -52,7 +52,13 @@ deployment(){
   [ "$database_t0" = "$t0" ] && good 'Engine and PostgreSQL use the same tier-0 artifact' || bad 'Engine/PostgreSQL tier-0 fingerprints differ or are missing'
   [ "$database_hw" = "$hw" ] && good 'Engine and PostgreSQL use the same highway artifact' || bad 'Engine/PostgreSQL highway fingerprints differ or are missing'
   # Record SHA256 hashes of the observed runtime artifacts.
+  routes="${LAPLACE_TIER0%.bin}.routes"
+  if ! cmp -s "$routes" "$LAPLACE_PG_DIR/share/extension/laplace.routes"; then
+    bad "CLI routes $routes differ from the installed extension image or are missing"
+    return
+  fi
   sha256sum "$L" "$LAPLACE_TIER0" "$LAPLACE_HIGHWAY" "${LAPLACE_FLAGS:-${LAPLACE_TIER0%.bin}.flags}" "${LAPLACE_FLAGS:-${LAPLACE_TIER0%.bin}.flags}.layout" > "$log/runtime.sha256" || { bad 'could not record runtime artifact bytes'; return; }
+  sha256sum "$routes" >> "$log/runtime.sha256"
   block "$log/runtime.sha256"
 }
 

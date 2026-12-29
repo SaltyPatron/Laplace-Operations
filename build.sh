@@ -42,7 +42,27 @@ done
 [ "${1:-}" = install ] && { stage=$(mktemp -d); DESTDIR=$stage cmake --install "$LAPLACE_BUILD/Laplace-postgres/icx-release" >/dev/null
   control=$(find "$stage" -type f -name laplace.control)
   [ -f "$control" ] || { echo 'Expected one staged extension control file' >&2; exit 1; }
-  "$LAPLACE_BUILD/Laplace-Engine/icx-release/laplace" firmware --operation pull --routes "$(dirname "$control")/laplace.routes" >/dev/null
+  # Generate once from the incoming Native generation, before publishing
+  # either the PG default or the operator CLI's image beside its Tier 0.
+  routes=$(dirname "$control")/laplace.routes
+  (
+    if [ -n "${LAPLACE_PREPARED_INPUTS:-}" ]; then
+      export LAPLACE_TIER0="$LAPLACE_PREPARED_INPUTS/tier0.bin"
+      export LAPLACE_FLAGS="$LAPLACE_PREPARED_INPUTS/tier0.flags"
+      export LAPLACE_HIGHWAY="$LAPLACE_PREPARED_INPUTS/tier0.highway"
+    fi
+    "$LAPLACE_BUILD/Laplace-Engine/icx-release/laplace" firmware --operation pull \
+      --firmware "$LAPLACE_FIRMWARE" --routes "$routes" >/dev/null
+  )
+  [ -s "$routes" ] || { echo 'No compiled pull routes' >&2; exit 1; }
+  (
+    target="${LAPLACE_TIER0%.bin}.routes"
+    mkdir -p "$(dirname "$target")"
+    fresh=$(mktemp "$target.XXXXXX")
+    trap 'rm -f -- "$fresh"' EXIT
+    install -m 0664 "$routes" "$fresh"
+    mv -f -- "$fresh" "$target"
+  )
   (cd "$stage" && find . -type f) | while read -r f; do
     dst="/${f#./}"
     mkdir -p "$(dirname "$dst")"
