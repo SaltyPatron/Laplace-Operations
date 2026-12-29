@@ -184,7 +184,7 @@ def exercise(directory: Path):
             target = Path(sys.argv[sys.argv.index("--solution") + 1]).resolve(strict=True)
             if target.name != "Laplace.slnx":
                 raise ValueError("Expected the Laplace solution.")
-            options = ["--no-restore"]
+            options = ["--no-restore", "-p:Platform=Any CPU"]
         else:
             target = api
             options = ["--filter", "FullyQualifiedName~WorkloadIdentityTests.SignedLocalAssertionThroughHttp"]
