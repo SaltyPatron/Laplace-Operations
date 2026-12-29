@@ -3,7 +3,8 @@
 param([string]$Configuration="$PSScriptRoot/hart-desktop-operator.json", [string]$ModularInstallation,
     [string]$SourcePath,
     [ValidateSet('all','monorepo','modular')][string]$Scope='all',
-    [ValidateSet('none','source-interpretation','sql-foundation','installed-deployment','native-roundtrip')][string]$Proof='none')
+    [ValidateSet('none','source-interpretation','sql-foundation','installed-deployment','native-roundtrip')][string]$Proof='none',
+    [string]$IisInstallation)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/../laplace.env.ps1"
 . "$PSScriptRoot/desktop-clients.ps1"
@@ -186,7 +187,8 @@ WHERE e.extname='laplace';
         $development=Get-Content -LiteralPath $developmentPath -Raw|ConvertFrom-Json
         if(-not $SourcePath){$SourcePath=Join-Path $env:LAPLACE_SRC 'Laplace'}
         . (Join-Path $SourcePath 'deploy/windows/iis-runtime.ps1')
-        $iis=Read-IisInstallation $env:LAPLACE_IIS_INSTALLATION
+        if(-not $IisInstallation){$IisInstallation=$env:LAPLACE_IIS_INSTALLATION}
+        $iis=Read-IisInstallation $IisInstallation
         $web=Join-Path $iis.directory 'web'
         $revision=(Get-Content -LiteralPath (Join-Path $web 'active.json') -Raw|ConvertFrom-Json).revision
         if($revision -cnotmatch '^[a-f0-9]{7,64}$'){throw 'Invalid active IIS revision.'}
