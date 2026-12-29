@@ -138,6 +138,8 @@ Set-Default LAPLACE_HIGHWAY  "$env:LAPLACE_WORK\tier0\tier0.highway"        # la
 Set-Default LAPLACE_GRAMMARS "$env:LAPLACE_BUILD\grammars"                  # the tree-sitter grammars, built once
 Set-Default LAPLACE_UCD      "$env:LAPLACE_DATA\UCD"                        # the Unicode Character Database tier 0 is generated from
 Set-Default LAPLACE_ICU_DIR  (DepPrefix 'icu')                             # ICU 78: Unicode 17, the version tier 0 is built from
+# Modular packaging and IIS both key the native build on these two inputs.
+Set-Default ICU_ROOT $env:LAPLACE_ICU_DIR
 Set-Default LAPLACE_BLAKE3_DIR "$env:LAPLACE_DEPSRC\blake3\c"
 Set-Default LAPLACE_COREMATH   "$env:LAPLACE_DEPSRC\core-math"
 Set-Default LAPLACE_TREESITTER "$env:LAPLACE_DEPSRC\tree-sitter"

@@ -181,6 +181,13 @@ function Get-StepSelection([string]$Name) {
         if ($env:LAPLACE_IIS_READER -and ($reader.Count -ne 1 -or $reader[0].value -ine $env:LAPLACE_IIS_READER)) {
             throw 'IIS native reader differs from the selected modular package'
         }
+        if ($env:LAPLACE_IIS_READER) {
+            $modularImage = Join-Path (Split-Path -Parent $env:LAPLACE_IIS_READER) 'laplace_engine_abi.dll'
+            $apiImage = Join-Path $release 'laplace_engine_abi.dll'
+            if ((Get-FileHash -LiteralPath $modularImage).Hash -ne (Get-FileHash -LiteralPath $apiImage).Hash) {
+                throw 'IIS and the selected modular MCP client load different Engine images'
+            }
+        }
         $runtime = @($worker.environmentVariables.environmentVariable | Where-Object name -eq 'LAPLACE_CONFIG')
         if ($runtime.Count -ne 1 -or $worker.processPath -ine ".\releases\$($active.revision)\Laplace.Endpoints.OpenAICompat.exe") {
             throw 'IIS worker selection differs from active.json'

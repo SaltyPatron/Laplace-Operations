@@ -1,0 +1,109 @@
+# Read-only probes of the installed IIS endpoints. Counters are role-wide deltas.
+# Run with other desktop clients idle. Do not reset PostgreSQL statistics.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$OutputPath,
+    [ValidateRange(1,10)][int]$Rounds=2,
+    [ValidateSet('Readers','Mcp','All')][string]$Group='All'
+)
+$ErrorActionPreference='Stop'
+if($env:COMPUTERNAME -ine 'HART-DESKTOP' -or !$env:LAPLACE_DESKTOP_MCP_KEY){throw 'Requires the desktop service key on HART-DESKTOP'}
+$origin='https://dev.hartonomous.com'
+$active='E:/Data/Laplace/services/laplace-mono-api/web/active.json'
+$release=(Get-Content -LiteralPath $active -Raw|ConvertFrom-Json).revision
+if($release -cnotmatch '^[a-f0-9]{64}$'){throw 'Invalid IIS release'}
+if(Test-Path -LiteralPath $OutputPath){throw 'Output already exists'}
+$headers=@{Authorization="Bearer $env:LAPLACE_DESKTOP_MCP_KEY";Accept='application/json, text/event-stream'}
+function Invoke-DesktopRead($Path,$Payload) {
+    $params=@{Uri="$origin$Path";Headers=$headers;MaximumRedirection=0;TimeoutSec=55;Method='Get'}
+    if ($null -ne $Payload) {
+        $params.Method='Post'
+        $params.ContentType='application/json'
+        $params.Body=ConvertTo-Json $Payload -Depth 12 -Compress
+    }
+    Invoke-WebRequest @params
+}
+function Read-LaplaceServingStats {
+    $q=@'
+select coalesce(sum(calls),0),coalesce(sum(rows),0),coalesce(sum(shared_blks_hit),0),coalesce(sum(shared_blks_read),0),coalesce(sum(temp_blks_written),0),round(coalesce(sum(total_exec_time),0)::numeric,3),coalesce(sum(calls) filter(where query ~* 'laplace_[a-z]'),0)
+from laplace.pg_stat_statements
+where toplevel and dbid=(select oid from pg_database where datname=current_database())
+and userid='laplace_desktop_db'::regrole and query ~* '^\s*(select|with|fetch)\M'
+'@
+    $stats=psql -XAtw -h 127.0.0.1 -d laplace -U ahart -v ON_ERROR_STOP=1 -c $q
+    if ($LASTEXITCODE -or !$stats) {throw 'Serving counters unavailable'}
+    return [double[]]($stats -split '\|')
+}
+$oldOptions=$env:PGOPTIONS
+$env:PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=12000 -c application_name=astra_reader_measurement'
+
+$checks=[ordered]@{}
+$dog='739118a25a01c0155d0689e390715dda'
+$failed=0
+try {
+    if($Group -ne 'Mcp'){
+        $checks.browse=@('/v1/explore/browse?q=dog&limit=8',$null,{param($r) $r.receipt.query_root_id_hex -eq $dog -and $r.hits[0].id_hex -eq $dog})
+        $checks.leaderboard=@('/v1/explore/leaderboard?limit=8',$null,{param($r) $r.hits.Count -eq 8 -and $r.hits[0].id_hex -match '^[a-f0-9]{32}$'})
+        $checks.entity=@("/v1/explore/entities/$dog",$null,{param($r) $r.entity.exists -and $r.entity.id_hex -eq $dog -and $r.entity.path_mask -cmatch '^[a-f0-9]{64}$' -and ($r.entity.constituents.child_label -join '') -ceq 'dog'})
+        $checks.preview=@("/v1/explore/entities/$dog/preview",$null,{param($r) $r.exists -and $r.id_hex -eq $dog -and $r.path_mask -cmatch '^[a-f0-9]{64}$'})
+        $checks.writer=@('/v1/writer/choices/sense?q=dog',$null,{param($r) @($r|Where-Object {$_.id -eq '41aae90dbdd94bce0620714c6ed28523' -and ($_.parts -join '/') -ceq 'dog/eng/i46360'}).Count -eq 1})
+        $checks.chess=@('/chess/bestmove',@{fen='rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';depth=2;substrate=$true},{param($r) $r.depth -eq 2 -and $r.nodes -gt 0 -and $r.pv[0] -ceq $r.uci -and $r.uci -cmatch '^([a-h]2[a-h][34]|[bg]1[acfh]3)$'})
+        $checks.arena=@('/v1/arena/combine',@{a='dog';b='cat'},{param($r) $r.side_a.witnessed -and $r.side_b.witnessed -and $r.side_a.id_hex -eq $dog -and $r.side_b.id_hex -ne $dog -and $r.novel_merkle_id -cmatch '^[a-f0-9]{32}$'})
+    }
+    if($Group -ne 'Readers'){
+        $init=Invoke-DesktopRead '/mcp' @{jsonrpc='2.0';id=1;method='initialize';params=@{protocolVersion='2025-06-18';capabilities=@{};clientInfo=@{name='laplace-ops';version='1'}}}
+        $session=[string]($init.Headers['Mcp-Session-Id']|Select-Object -First 1)
+        if(!$session){throw 'MCP session unavailable'}
+        $headers['Mcp-Session-Id']=$session
+        $null=Invoke-DesktopRead '/mcp' @{jsonrpc='2.0';method='notifications/initialized'}
+        $checks.mcp_runtime=@('/mcp',@{},{param($r) $r.machine -ieq 'HART-DESKTOP' -and $r.service_readers[0].capacity -gt 0})
+        $checks.health=@('/mcp',@{},{param($r) $r.ready -and $r.registry_ready -and $r.registrations -gt 0})
+        $checks.leaders=@('/mcp',@{bands='1,2,4,5';limit=2},{param($r) @($r.rows.band|Sort-Object -Unique).Count -eq 4})
+        $checks.rerank=@('/mcp',@{query='a dog';documents=@('a cat','a dog');top_n=2},{param($r) $r.rows[0].index -eq 1 -and $r.rows[0].frechet_distance -eq 0})
+        $checks.code_search=@('/mcp',@{source='substrate';query='lp_text_decompose';path='Laplace-Native/src/text/text.c';limit=2},{param($r) $r.source -eq 'substrate' -and $r.rows[0].path -eq 'Laplace-Native/src/text/text.c'})
+        $checks.walk=@('/mcp',@{prompt='dog';depth=2;breadth=3;limit=3},{param($r) $r.rows.Count -gt 0 -and $r.rows[0].path.StartsWith('dog -> ')})
+    }
+    $seq=1
+    foreach($round in 1..$Rounds){
+        foreach($name in $checks.Keys){
+            $path,$body,$validate=$checks[$name]
+            if($path -eq '/mcp'){
+                $seq++
+                $body=@{jsonrpc='2.0';id=$seq;method='tools/call';params=@{name=$name;arguments=$body}}
+            }
+            $before=Read-LaplaceServingStats
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            $failure=$null
+            $result=$null
+            try {
+                $response=Invoke-DesktopRead $path $body
+                $timer.Stop()
+                $result=ConvertFrom-Json -InputObject $response.Content -Depth 100
+                if($path -eq '/mcp'){
+                    if($result.error -or $result.result.isError){throw 'MCP error'}
+                    $result=$result.result.content[0].text|ConvertFrom-Json -Depth 100
+                }
+                if(!(& $validate $result)){throw 'Response did not meet data assertions'}
+            } catch {
+                $timer.Stop()
+                $failure=$_.Exception.Message
+                $failed++
+            }
+            $after=Read-LaplaceServingStats
+            if((Get-Content -LiteralPath $active -Raw|ConvertFrom-Json).revision -ne $release){throw 'IIS changed during measurement'}
+            $row=[ordered]@{
+                name=$name;round=$round;release=$release;elapsedMs=$timer.ElapsedMilliseconds
+                serviceMs=if ($path -eq '/mcp') {$result.elapsed_ms} else {$null}
+                error=$failure
+                selects=$after[0]-$before[0];rows=$after[1]-$before[1]
+                hits=$after[2]-$before[2];reads=$after[3]-$before[3];tempWrites=$after[4]-$before[4]
+                dbMs=[math]::Round($after[5]-$before[5],3);operatorCalls=$after[6]-$before[6]
+            }
+            $row|ConvertTo-Json -Compress|Add-Content -LiteralPath $OutputPath
+            "$round $name $($row.elapsedMs)ms SELECTs=$($row.selects) operators=$($row.operatorCalls) $failure"
+        }
+    }
+    if($failed){throw "$failed desktop response checks failed"}
+} finally {
+    $env:PGOPTIONS=$oldOptions
+}
