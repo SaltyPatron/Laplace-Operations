@@ -122,6 +122,29 @@ function Get-DesktopClientState {
         $running += [ordered]@{pid=[int]$process.ProcessId;started_utc=([datetime]$process.CreationDate).ToUniversalTime().ToString('o');
             executable=$executable;release=$release;selected=($release -ieq $selected);mode=$mode;parents=$ancestry}
     }
+    if ($unobservable.Count -and !$PSBoundParameters.ContainsKey('Processes') -and
+        !$PSBoundParameters.ContainsKey('ServiceReaders')) {
+        # A short-lived native child can exit while CIM is collecting its
+        # executable path or IIS is reporting its workers. Reacquire the
+        # whole inventory once. A new PID, reused PID or still-inaccessible
+        # process must pass the same ownership and timestamp checks.
+        $fresh=@(Get-CimInstance Win32_Process -ErrorAction Stop)
+        if (!$fresh.Count) { throw 'Empty process inventory while rechecking desktop clients.' }
+        $readers=@()
+        if (@($fresh | Where-Object { $_.Name -ieq 'lpm.exe' -and !$_.ExecutablePath }).Count) {
+            $readers=@(Get-DesktopServiceReaders $Declaration)
+        }
+        $state=Get-DesktopClientState -Declaration $Declaration -Processes $fresh -ServiceReaders $readers
+        $state.inventory_recheck=@(foreach ($id in $unobservable) {
+            $prior=$byId[$id]
+            $same=@($fresh | Where-Object {
+                $_.ProcessId -eq $id -and $_.CreationDate -eq $prior.CreationDate -and $_.Name -eq $prior.Name
+            })
+            [ordered]@{pid=$id;name=$prior.Name;parent_pid=$prior.ParentProcessId;
+                created=$prior.CreationDate;still_present=($same.Count -gt 0)}
+        })
+        return $state
+    }
     $stale=@($running | Where-Object { -not $_.selected })
     $status=if ($unobservable.Count) {'unverifiable'} elseif ($stale.Count) {'reconnect_required'} else {'current'}
     $retention=foreach ($directory in Get-ChildItem -LiteralPath $releases -Directory) {
