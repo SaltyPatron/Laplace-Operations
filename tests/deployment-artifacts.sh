@@ -5,6 +5,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "$TMPDIR/deployment-artifacts.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/locks" "$work/work" "$work/grammars" "$work/installation"
+mkdir -p "$work/pg/share/extension"
+echo "module_pathname = 'laplace_generation'" > "$work/pg/share/extension/laplace.control"
 cp "$ROOT/deploy.sh" "$work/deploy.sh"
 cp "$ROOT/operation-lock.sh" "$ROOT/operation-events.sh" "$work/"
 printf '%s\n' '#!/bin/sh' 'cat >> "$FIXTURE/events"' > "$work/bin/logger"
@@ -39,11 +41,15 @@ done
 cat > "$work/bin/laplace" <<'STUB'
 #!/bin/sh
 printf 'laplace %s\n' "$*" >> "$CALL_LOG"
+if [ "$1" = deploy ]; then
+  case "$PGOPTIONS" in *'extension_control_path=$system'*'dynamic_library_path=$libdir:/opt/laplace/lib/postgresql/18'*) ;; *) exit 91 ;; esac
+  if [ "${FAIL_UPGRADE:-}" = 1 ]; then exit 92; fi
+fi
 case "$*" in 'highway --fingerprint'|'deploy --configure-server-cache'|'deploy --prepare'|status) exit 0;; *) exit 90;; esac
 STUB
 cat > "$work/bin/psql" <<'STUB'
 #!/bin/sh
-if [ "$*" = '-X dbname=postgres -v ON_ERROR_STOP=1 -v db=fixture -q' ]; then
+if [ "$*" = '-X dbname=fixture -v ON_ERROR_STOP=1 -v db=fixture -v mod=laplace_generation -1 -q' ]; then
   query=$(cat)
   [ "$(printf '%s\n' "$query" | grep -c 'ALTER DATABASE %I RESET')" = 2 ] || exit 89
   case "$query" in *'RESET extension_control_path'*'RESET dynamic_library_path'*) ;; *) exit 88 ;; esac
@@ -66,10 +72,10 @@ bash "$work/deploy.sh" as-is > "$work/output" 2>&1 || { cat "$work/output"; exit
 cat > "$work/expected" <<'EXPECTED'
 tune-pg.sh 
 build.sh install
-reset extension paths
 build grammars
 laplace highway --fingerprint
 laplace deploy --configure-server-cache
+reset extension paths
 laplace status
 EXPECTED
 diff -u "$work/expected" "$CALL_LOG"
@@ -83,6 +89,11 @@ assert all(e['operation']=='deploy' for e in events)
 assert [e['step'] for e in events if e['phase']=='step_started']==[e['step'] for e in events if e['phase']=='step_finished']
 PY
 echo 'PASS ordinary deployment consumes artifacts without generation, fetch or admission'
+: > "$CALL_LOG"
+rc=0
+FAIL_UPGRADE=1 bash "$work/deploy.sh" as-is > "$work/output" 2>&1 || rc=$?
+test "$rc" = 92
+test "$(tail -1 "$CALL_LOG")" = 'laplace deploy --configure-server-cache'
 python3 - "$ROOT/installation/hart-server-modular.json" "$work" <<'PY'
 import json,pathlib,socket,sys
 root=pathlib.Path(sys.argv[2]); config=json.load(open(sys.argv[1]))
@@ -92,7 +103,7 @@ config.update(host=socket.gethostname().lower(), database='fixture', pgbin=str(r
 PY
 : > "$CALL_LOG"
 FIXTURE_MANIFEST="$work/installation/selected.json" ALLOW_GRANTS=1 bash "$work/deploy.sh" as-is > "$work/output" 2>&1 || { cat "$work/output"; exit 1; }
-sed -e 's/laplace deploy --configure-server-cache/laplace deploy --prepare\nmodular grants/' -e '/^laplace status$/d' "$work/expected" > "$work/expected-modular"
+sed -e 's/laplace deploy --configure-server-cache/laplace deploy --prepare/' -e 's/^laplace status$/modular grants/' "$work/expected" > "$work/expected-modular"
 diff -u "$work/expected-modular" "$CALL_LOG"
 grep -q 'modular activation and compatibility readback are required next' "$work/output"
 echo 'PASS modular infrastructure preserves cache bindings and defers comparison until owner activation'

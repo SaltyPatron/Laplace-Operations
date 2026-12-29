@@ -112,32 +112,33 @@ install_prepared_inputs() (
 laplace_step tune-pg    bash "$here/tune-pg.sh"                          # the server's settings: apply, reload, check. a drift fails the deploy
 laplace_step build      "$here/build.sh" install
 
-# build.sh install placed Laplace-postgres in $LAPLACE_PG_DIR ($system/$libdir).
-# Clear any per-database override (such as an older monorepo prefix) that would shadow it,
-# and keep version transitions atomic until ALTER EXTENSION UPDATE.
+# Keep both generations loadable for ALTER EXTENSION and for sessions
+# opened while it runs. Only the installer selects the system control file.
+# The Engine updates and rebinds the entire catalog in its transaction.
+deploy_database() (
+  export PGOPTIONS="${PGOPTIONS:+$PGOPTIONS }-c extension_control_path=\$system -c dynamic_library_path=\$libdir:/opt/laplace/lib/postgresql/18"
+  laplace deploy "$@"
+)
 reset_extension_paths() {
   [ -n "$db" ] || return 0
-  mod=$(sed -n "s/^module_pathname *= *'\([^']*\)'.*/\1/p" "$LAPLACE_PG_DIR/share/extension/laplace.control" 2>/dev/null | head -1)
-  present=
-  if [ -n "$mod" ]; then
-    present=$(psql -X "$(echo "$LAPLACE_CONNINFO" | sed 's/dbname=[^ ]*/dbname=postgres/')" -v ON_ERROR_STOP=1 -v db="$db" -Atq <<'SQL'
-SELECT 1 FROM pg_database WHERE datname = :'db';
-SQL
-    )
-  fi
-  if [ "$present" = 1 ]; then
-    requested=$(sed -n "s/^default_version *= *'\([a-f0-9]\{16\}\)'.*/\1/p" "$LAPLACE_PG_DIR/share/extension/laplace.control")
-    [ -n "$requested" ] || { echo 'Invalid Laplace extension version' >&2; return 1; }
-    psql -X "$LAPLACE_CONNINFO" -v ON_ERROR_STOP=1 -v mod="$mod" -v requested_version="$requested" -q \
-      -c "SET dynamic_library_path = '\$libdir:/opt/laplace/lib/postgresql/18'" \
-      -f "$here/installation/rebind-current.sql"
-  fi
-  psql -X "$(echo "$LAPLACE_CONNINFO" | sed 's/dbname=[^ ]*/dbname=postgres/')" -v ON_ERROR_STOP=1 -v db="$db" -q <<'SQL'
-SELECT format('ALTER DATABASE %I RESET extension_control_path', datname) FROM pg_database WHERE datname = :'db' \gexec
-SELECT format('ALTER DATABASE %I RESET dynamic_library_path', datname) FROM pg_database WHERE datname = :'db' \gexec
+  mod=$(sed -n "s/^module_pathname *= *'\([^']*\)'.*/\1/p" "$LAPLACE_PG_DIR/share/extension/laplace.control")
+  [ -n "$mod" ] || { echo 'Missing installed module name' >&2; return 1; }
+  psql -X "$LAPLACE_CONNINFO" -v ON_ERROR_STOP=1 -v db="$db" -v mod="$mod" -1 -q <<'SQL'
+SET LOCAL extension_control_path = '$system';
+SET LOCAL dynamic_library_path = '$libdir';
+-- \gset requires exactly one row. A missing, mixed or stale module fails
+-- the transaction before either database default is changed.
+SELECT e.extversion AS verified_version
+FROM pg_extension e JOIN pg_available_extensions a ON a.name=e.extname
+JOIN pg_depend d ON d.refclassid='pg_extension'::regclass AND d.refobjid=e.oid
+  AND d.classid='pg_proc'::regclass AND d.deptype='e'
+JOIN pg_proc p ON p.oid=d.objid JOIN pg_language l ON l.oid=p.prolang
+WHERE current_database()=:'db' AND e.extname='laplace' AND e.extversion=a.default_version AND l.lanname='c'
+GROUP BY e.extversion HAVING bool_and(p.probin IS NOT DISTINCT FROM :'mod') \gset
+SELECT format('ALTER DATABASE %I RESET extension_control_path', current_database()) \gexec
+SELECT format('ALTER DATABASE %I RESET dynamic_library_path', current_database()) \gexec
 SQL
 }
-laplace_step pg-paths   reset_extension_paths
 
 # Generation is owned by Native verification. Delivery installs that verified closure
 # after building the readers, keeping the declared permanent paths used by services.
@@ -156,10 +157,11 @@ if [ -n "$modular_manifest" ]; then
   # The modular installer binds PostgreSQL to its immutable release and rolls
   # that selection back with failed activation. A build must not replace those
   # server paths with its temporary prepared-input locations.
-  laplace_step deploy   laplace deploy --prepare
+  laplace_step deploy   deploy_database --prepare
 else
-  laplace_step deploy   laplace deploy --configure-server-cache
+  laplace_step deploy   deploy_database --configure-server-cache
 fi
+laplace_step pg-paths reset_extension_paths
 if [ -n "$modular_manifest" ]; then
   laplace_step modular-grants python3 -c 'import importlib.util,sys; from pathlib import Path; spec=importlib.util.spec_from_file_location("m",Path(sys.argv[1])/"installation/modular.py"); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); cfg=m.installed_configuration(m.config_load(sys.argv[2])); m.sql(cfg,m.grants(cfg))' "$here" "$modular_manifest"
 fi
