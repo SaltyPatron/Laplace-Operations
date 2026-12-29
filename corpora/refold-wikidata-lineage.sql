@@ -16,6 +16,10 @@ SET lock_timeout = '10s';
 SET application_name = 'laplace-wikidata-refold';
 DO $$
 BEGIN
+    -- Loading the extension establishes its per-backend cache settings.
+    IF NOT EXISTS (SELECT FROM public.laplace_highway_ready() WHERE registry_ready AND has_matching_mask) THEN
+        RAISE EXCEPTION 'Highway cache unavailable';
+    END IF;
     IF current_database() <> 'laplace' OR inet_server_addr() IS DISTINCT FROM inet '127.0.0.1'
        OR to_regprocedure('public.laplace_rivalry_slots(public.blake3[])') IS NULL
        OR nullif(current_setting('laplace.routes',true),'') IS NULL
