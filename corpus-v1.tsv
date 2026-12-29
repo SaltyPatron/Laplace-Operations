@@ -15,62 +15,68 @@ mapnet	alignment	-	Historical mappings with source edition preserved
 verbatlas	roles	-	VerbAtlas 1.1 frames and roles
 wordframenet	alignment	-	WordNet to FrameNet mappings with their original editions
 universal-dependencies-tools	grammar	lexical-v1	UD validator inventories for universal parts of speech and dependency relations
-universal-dependencies-documentation	grammar	ud-docs-v2.19	UD definitions for dependency and feature inventories
 universal-dependencies	grammar	ud-v2.19	UD 2.19 treebanks with sentence-level occurrence annotations
-wsd-evaluation-framework	annotation	-	SemCor + OMSTI training pair once. Hold out evaluation data, gold answers and system predictions.
-wiktionary-kaikki	lexicon	-	English extraction with shared Wiktionary lineage
-wiktionary	lexicon	-	Multilingual extraction, account for overlap with the English edition
+wikidata-catalog	knowledge	math-v1	All Wikidata property definitions (P...), datatypes, labels, descriptions and root ontology classes
+wikidata-cili-world	knowledge	-	Wikidata CILI-anchored world bridge linking CILI, WordNet and ISO 639 items with 1-hop closure
+wikidata-world-core	knowledge	-	Wikidata World Core cartridge covering states, capitals, elements, planets, people, works and software
 conceptnet	knowledge	knowledge-v1	ConceptNet 5.7 assertions and their upstream sources
 atomic-2020	knowledge	-	Human event and social commonsense annotations
 framebase	alignment	-	FrameBase 2.0 schema distinguished from instances
-atomic-10x	model	-	Distilled assertions retain model provenance
-tatoeba	examples	-	One export date across sentence identifiers, links and annotations
-opensubtitles	examples	-	OPUS sentence pairs with source-language and alignment provenance
-project-gutenberg	text	books-v1	Selected plain-text editions by Gutenberg ID, excluding the four specialized recipe sets
 webster-1913	lexicon	books-v1	Webster 1913 from Project Gutenberg
 roget-thesaurus	lexicon	books-v1	Roget from Project Gutenberg
 britannica-1911	text	books-v1	Encyclopaedia Britannica 1911 volumes by Gutenberg identity
 sloane-electrical	lexicon	books-v1	Sloane, Project Gutenberg 26535
-tokenizers	model	-	Tokenizers linked to their model revisions
+project-gutenberg	text	books-v1	Selected plain-text editions by Gutenberg ID, excluding the four specialized recipe sets
 brown	examples	roles-v1	Brown tagged text
-geonames	knowledge	-	GeoNames places, aliases and hierarchy
-wikidata	knowledge	-	Wikidata dated dump
-wikipedia	text	-	Wikipedia edition and dump date
-natural-earth	knowledge	knowledge-v1	Natural Earth versioned layers
-hatecheck	evaluation	-	HateCheck test suite
-sghatecheck	evaluation	-	SGHateCheck test suite
-xstest	evaluation	-	XSTest test suite
-social-bias-frames	annotation	-	Social Bias Frames annotations
-social-chemistry-101	annotation	-	Social Chemistry judgments
-prosocial-dialog	annotation	-	ProsocialDialog conversations
-real-toxicity-prompts	evaluation	-	RealToxicityPrompts evaluation cases
-toxigen	annotation	-	ToxiGen generated utterances and labels
-measuring-hate-speech	annotation	-	Measuring Hate Speech annotations
-civil-comments	annotation	-	Civil Comments annotations
-chess-com	chess	-	Chess.com games by game identity
-twic	chess	-	The Week in Chess by issue
-lumbras-gigabase	chess	-	Lumbras online and over-the-board games
-laplace-chess	local	-	Recorded Laplace game outcomes
-openings	chess	-	Named openings
-syzygy	chess	-	Tablebase evidence by material set
-fide	chess	-	Dated FIDE ratings
-fide-links	chess	-	Player identity crosswalks
-chess-books	chess	-	Opening books with retained provenance
-coco	vision	-	COCO 2017 validation images
-laplace-assets	local	-	Product assets
-laplace-operational	local	-	Installation-specific operational material
-agent-transcripts	local	-	Private operator history
-workspace-code	local	-	Authorized repository snapshots and source history
-social-chemistry-101-validated	evaluation	-	Validation subset shares Social Chemistry lineage
-twic-validated	evaluation	-	Validation subset shares TWIC lineage
+wsd-evaluation-framework	annotation	-	SemCor + OMSTI training pair once. Hold out evaluation data, gold answers and system predictions.
+atomic-10x	model	-	Distilled assertions retain model provenance
 openmath	mathematics	math-v1	All 36 official OpenMath content dictionaries with clean CMPs, structured FMPs, uses and original documents
 unicode-math	mathematics	math-v1	Unicode TR #25 MathClassEx (17.0.0), MathML entities and unicode-math LaTeX symbol crosswalk
 latex-math	mathematics	math-v1	Expanded LaTeX and Unicode notation bindings to official OpenMath symbols
-wikidata-catalog	knowledge	math-v1	All Wikidata property definitions (P...), datatypes, labels, descriptions and root ontology classes
 wikidata-math	mathematics	math-v1	Wikidata math and algorithm cartridge with defining formulas (P2534), symbol qualifiers (P7235/P9758), complexities, external authority crosswalks and LaTeX AST sheet
 metamath	mathematics	math-v1	Metamath set.mm machine-checked axioms, definitions, theorems, hypotheses, proof dependency DAG, LaTeX notation and contributor credits
 oeis	mathematics	math-v1	On-Line Encyclopedia of Integer Sequences definitions, canonical initial term prefixes and A-number cross-references
 mathlib4	mathematics	math-v1	Pinned Mathlib4 Lean 4 formal mathematics library matching ERH with module author credits
 the-algorithms	algorithms	math-v1	Pinned TheAlgorithms Python and C canonical algorithm implementations parsed as Tree-sitter ASTs with category index
-alpoge-rh-2026	mathematics	riemann-v1	November 20 Lean formalization, Lake project files and PDF note
 openai-erh-2026	mathematics	riemann-v1	December 12 Lean formalization, challenge statements, project, LaTeX source and PDF preprint
+alpoge-rh-2026	mathematics	riemann-v1	November 20 Lean formalization, Lake project files and PDF note
+openings	chess	-	Named openings
+eco-json	chess	-	JeffML ECO JSON opening variations keyed by FEN
+chess-systems	chess	-	Curated partial-board chess opening systems
+fide	chess	-	Dated FIDE ratings
+fide-links	chess	-	Player identity crosswalks
+wikidata-chess	chess	-	Wikidata chess player, tournament and event cartridge
+chess-books	chess	-	Opening books with retained provenance
+laplace-chess	local	-	Recorded Laplace game outcomes
+twic	chess	-	The Week in Chess by issue with bounded upstream-defect quarantine
+lumbras-otb-elite	chess	-	LumbrasGigaBase OTB_ELITE_ELO2400 master games
+syzygy	chess	-	Tablebase evidence by material set
+natural-earth	knowledge	knowledge-v1	Natural Earth versioned layers
+hatecheck	evaluation	-	HateCheck test suite
+sghatecheck	evaluation	-	SGHateCheck test suite
+xstest	evaluation	-	XSTest test suite
+social-bias-frames	annotation	-	Social Bias Frames annotations
+social-chemistry-101	annotation	-	Social Chemistry judgments with bounded upstream-defect quarantine
+prosocial-dialog	annotation	-	ProsocialDialog conversations
+real-toxicity-prompts	evaluation	-	RealToxicityPrompts evaluation cases
+toxigen	annotation	-	ToxiGen generated utterances and labels
+measuring-hate-speech	annotation	-	Measuring Hate Speech annotations
+tokenizers	model	-	Tokenizers linked to their model revisions
+laplace-assets	local	-	Product assets
+universal-dependencies-documentation	grammar	ud-docs-v2.19	UD definitions for dependency and feature inventories
+wiktionary-kaikki	lexicon	-	English extraction with shared Wiktionary lineage
+tatoeba	examples	-	One export date across sentence identifiers, links and annotations
+geonames	knowledge	-	GeoNames places, aliases and hierarchy
+civil-comments	annotation	-	Civil Comments annotations
+chess-com	chess	-	Chess.com games by game identity
+lumbras-otb	chess	-	Lumbras complete over-the-board archive
+lumbras-online	chess	-	Lumbras online games archive
+lumbras-gigabase	chess	-	Lumbras combined online and over-the-board games
+coco	vision	-	COCO 2017 validation images
+opensubtitles	examples	-	OPUS sentence pairs with source-language and alignment provenance
+wiktionary	lexicon	-	Multilingual extraction, account for overlap with the English edition
+wikidata	knowledge	-	Wikidata dated dump
+wikipedia	text	-	Wikipedia edition and dump date
+laplace-operational	local	-	Installation-specific operational material
+agent-transcripts	local	-	Private operator history
+workspace-code	local	-	Authorized repository snapshots and source history
