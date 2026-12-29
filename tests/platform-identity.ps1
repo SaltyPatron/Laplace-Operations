@@ -35,7 +35,8 @@ try{
         $target=(psql @pg -X -At -d $maintenance -c "SELECT current_database() WHERE EXISTS (SELECT 1 FROM public.consensus)")
         if($LASTEXITCODE -or $target -cne $maintenance){throw 'Populated desktop substrate unavailable.'}
         $env:LAPLACE_TEST_READONLY_DB = $env:LAPLACE_DB
-        python "$PSScriptRoot/workload-identity.py" --solution "$repo/app/Laplace.slnx" >"$Results/app-database.log" 2>&1
+        $python = if($env:LAPLACE_PYTHON){$env:LAPLACE_PYTHON}else{(Get-Command python -CommandType Application -ErrorAction Stop).Source}
+        & $python "$PSScriptRoot/workload-identity.py" --solution "$repo/app/Laplace.slnx" >"$Results/app-database.log" 2>&1
     }else{
         dotnet test "$repo/app/Laplace.Endpoints.OpenAICompat.Tests" -c Release --no-build --filter 'FullyQualifiedName~PlatformAccessDatabaseTests|FullyQualifiedName~PlatformOwnerDatabaseTests|FullyQualifiedName~BrowserIdentityTests.PostgresIdentityStore|FullyQualifiedName~BrowserIdentityTests.BrowserWorkspaceChecks' >"$Results/app-database.log" 2>&1
     }
