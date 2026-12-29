@@ -637,7 +637,10 @@ if ($Operation -eq 'components' -and $Target -eq 'cloud') {
     if ($Force) { $inputs += @('-f','rebuild_runtime=true') }
     Write-Host "Verify component deployment from $Revision on $Target."
 } elseif ($Operation -eq 'deploy') {
-    if ($QualifyCloud) { $inputs += @('-f','qualify_cloud=true') }
+    if ($QualifyCloud) {
+        $inputs += @('-f','qualify_cloud=true')
+        Write-Host 'The verified staging release will also be qualified on hart-cloud with AVX-512.'
+    }
     if ($Target -eq 'production') {
         Write-Host "Deploy ${Revision}: staging verification, package transfer, production verification."
     } else {

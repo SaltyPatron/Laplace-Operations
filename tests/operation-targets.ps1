@@ -45,10 +45,21 @@ foreach ($dbCase in @(
         throw "DB dispatch did not preserve target/database/operation: $($dbResult.output)"
     }
 }
+$plan=Dispatch @('deploy','production','--qualify-cloud','--plan')
+if($plan.exit -ne 0 -or $plan.output -match 'DISPATCH:' -or $plan.output -notmatch 'AVX-512'){ throw $plan.output }
+foreach($scope in @(
+    @{arguments=@('deploy','production','--qualify-cloud');expected=@('product-operator.yml','target=production','qualify_cloud=true')},
+    @{arguments=@('components','cloud');expected=@('product-operator.yml','target=cloud','operation=qualify-cloud')}
+)) {
+    $delivery=Dispatch $scope.arguments
+    if($delivery.exit -ne 0 -or $delivery.output -notmatch 'DISPATCH:(\[[^\r\n]+\])'){throw $delivery.output}
+    $actual=$Matches[1] | ConvertFrom-Json
+    foreach ($item in $scope.expected) { if ($actual -notcontains $item) {throw "Missing $item in $actual"} }
+}
 $rebuild=Dispatch @('components','-Target','staging','-Force')
 if ($rebuild.exit -ne 0 -or $rebuild.output -notmatch 'DISPATCH:(\[[^\r\n]+\])') { throw $rebuild.output }
 $rebuildArgv=$Matches[1] | ConvertFrom-Json
-foreach ($required in 'laplace.yml','SaltyPatron/Laplace-Operations','rebuild_runtime=true','drop=false','reseed=false') {
+foreach ($required in 'laplace.yml','SaltyPatron/Laplace-Operations','rebuild_runtime=true','drop=false','reseed=false','components_only=true') {
     if ($rebuildArgv -notcontains $required) { throw "Native replacement dispatch missing $required" }
 }
 foreach ($arguments in @(

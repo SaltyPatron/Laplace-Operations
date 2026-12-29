@@ -47,6 +47,24 @@ class Operator(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertEqual(calls, [])
 
+    def test_combined_release_and_standalone_qualification(self):
+        result, calls = self.invoke('deploy', 'production', '--qualify-cloud', '--plan')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('AVX-512', result.stdout)
+        self.assertEqual(calls, [])
+        result, calls = self.invoke('deploy', 'production', '--qualify-cloud')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('qualify_cloud=true', calls[-1])
+        self.assertIn('target=production', calls[-1])
+        result, calls = self.invoke('components', 'cloud')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('operation=qualify-cloud', calls[-1])
+        self.assertIn('target=cloud', calls[-1])
+        result, calls = self.invoke('components', 'staging')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('components_only=true', calls[-1])
+        self.assertIn('advance=true', calls[-1])
+
     def test_staging_ingest_seed_and_db_dispatch_their_workflows(self):
         result, calls = self.invoke('ingest', 'staging', 'wiktionary', 'tatoeba', '--wait')
         self.assertEqual(result.returncode, 0, result.stderr)
