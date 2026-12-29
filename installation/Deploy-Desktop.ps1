@@ -87,16 +87,9 @@ if($selected.Contains('modular')){
     $arguments=@('-Installation',$ModularInstallation,'-ConfigureDatabase');if($Force){$arguments+='-Force'}
     $steps+=@{name='Package modular Native, Engine and MCP; update installed client';script="$PSScriptRoot/install-windows-client.ps1";arguments=$arguments;selection='modular';inputs=$clientInputs+@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:installation/install-windows-client.ps1','Laplace-Operations:installation/package-windows-client.py','Laplace-Operations:installation/install-client.py','Laplace-Operations:installation/storage.ps1','Laplace-Operations:installation/desktop-clients.ps1')}
 }
-if($mono.Count){
-    if($Package){
-        $steps+=@{name='Activate verified prepared IIS package';script="$source/deploy/windows/Publish-IisRuntime.ps1";arguments=@('-Package',$Package)}
-    }else{
-        $arguments=@('-Publish','-ComponentSelection',($mono -join ','))
-        if($Force){$arguments+='-Force'}
-        $steps+=@{name='Build selected components, compose and activate IIS';script="$source/deploy/windows/Build-IisPackage.ps1";arguments=$arguments;component_receipt=$true;selection='iis';inputs=$clientInputs+@('Laplace:app','Laplace:db','Laplace:web','Laplace:deploy/windows','Laplace:scripts/windows-components.py','Laplace:scripts/documentation.py','Laplace:scripts/web-artifact.py','Laplace:.github/actions/documentation/action.yml','Laplace-Native','Laplace-postgres','Laplace-Engine')}
-    }
-}
 if($selected.Contains('modular')){
+    # Refresh a restored catalog before IIS applies its grants or activates
+    # any reader, including when the modular package was already installed.
     # Fingerprint the same schema selected by -SourcePath, independently of the native package.
     $schema = Join-Path $source 'db/schema'
     $schemaInputs = @('Laplace:db/schema/10_substrate.sql','Laplace:db/schema/20_substrate_grants.sql')
@@ -107,6 +100,15 @@ if($selected.Contains('modular')){
         }
     }
     $steps+=@{name='Migrate the installed modular substrate, select server-local caches and grant its readers';command='python';arguments=@('-B',"$PSScriptRoot/deploy-client.py",'--configuration',$modular.operator_client.configuration,'--schema',$schema,'--psql',(Join-Path $env:LAPLACE_PG_DIR 'bin/psql.exe'));selection='modular';reconcile=$true;inputs=$schemaInputs+@('Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-Operations:installation/deploy-client.py','Laplace-Operations:installation/client.py','Laplace-Operations:installation/database.py')}
+}
+if($mono.Count){
+    if($Package){
+        $steps+=@{name='Activate verified prepared IIS package';script="$source/deploy/windows/Publish-IisRuntime.ps1";arguments=@('-Package',$Package)}
+    }else{
+        $arguments=@('-Publish','-ComponentSelection',($mono -join ','))
+        if($Force){$arguments+='-Force'}
+        $steps+=@{name='Build selected components, compose and activate IIS';script="$source/deploy/windows/Build-IisPackage.ps1";arguments=$arguments;component_receipt=$true;selection='iis';inputs=$clientInputs+@('Laplace:app','Laplace:db','Laplace:web','Laplace:deploy/windows','Laplace:scripts/windows-components.py','Laplace:scripts/documentation.py','Laplace:scripts/web-artifact.py','Laplace:.github/actions/documentation/action.yml','Laplace-Native','Laplace-postgres','Laplace-Engine')}
+    }
 }
 if($selected.Contains('uci')){
     $steps+=@{name='Publish the desktop UCI connector and bind its engine to the selected local substrate';script="$PSScriptRoot/desktop-uci.ps1";arguments=@('-IisInstallation',$installation,'-Publish');inputs=$opsEnv+@('Laplace:app','Laplace-UCI','Laplace-Operations:installation/desktop-uci.ps1','Laplace-Operations:installation/storage.ps1','Laplace-Operations:development')}

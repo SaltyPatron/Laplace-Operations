@@ -44,7 +44,8 @@ if($engine -notmatch 'Reconcile application and substrate from installed migrati
 }
 if($postgres -notmatch 'install-windows-client.*-ConfigureDatabase' -or
    $postgres -notmatch 'rebind-current.sql' -or
-   $postgres.IndexOf('Package modular Native') -ge $postgres.IndexOf('Build selected components')){
+   $postgres.IndexOf('Package modular Native') -ge $postgres.IndexOf('Migrate the installed modular substrate') -or
+   $postgres.IndexOf('Migrate the installed modular substrate') -ge $postgres.IndexOf('Build selected components')){
     throw 'PostgreSQL delivery must reconcile the extension before publishing IIS consumers.'
 }
 if($all -notmatch 'tune-pg' -or $all -notmatch 'install-windows-client' -or $all -notmatch 'Build-IisPackage'){
@@ -59,8 +60,8 @@ $previous=-1
 foreach ($step in 'Build and install Laplace PostgreSQL extension',
                   'Reset PostgreSQL extension paths and rebind functions',
                   'Package modular Native, Engine and MCP',
-                  'Build selected components, compose and activate IIS',
                   'Migrate the installed modular substrate',
+                  'Build selected components, compose and activate IIS',
                   'Verify selected installed components') {
     $position=$all.IndexOf($step)
     if ($position -le $previous) { throw "Missing or out-of-order delivery step: $step" }
