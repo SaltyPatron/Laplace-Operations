@@ -48,13 +48,16 @@ try{
       AND witness='$id'::blake3 AND lineage=laplace_text_id('$lineage'::text)
       AND witness=laplace_compose(ARRAY[record_id,'$fid'::blake3])"
     if((Read-DesktopScalar $ownership) -ne '1'){throw 'Could not independently confirm trunk ownership'}
-    $proof="SELECT count(*) FROM attestation WHERE witness='$id'::blake3 AND games=1 AND score=1
-      AND claim=laplace_compose(ARRAY[laplace_text_id('$subject'::text),laplace_text_id('$predicate'::text),laplace_text_id('$object'::text)])"
+    $claim="laplace_compose(ARRAY[laplace_text_id('$subject'::text),laplace_text_id('$predicate'::text),laplace_text_id('$object'::text)])"
+    $proof="SELECT count(*) FROM attestation WHERE witness='$id'::blake3 AND games=1 AND score=1 AND claim=$claim"
+    $pathProof="SELECT count(*) FROM laplace_testimony(ARRAY[$claim],ARRAY['$id'::blake3])
+      WHERE claim=$claim AND source='$id'::blake3 AND score=1 AND occurrences=1"
     try {
         if($receipt.Bytes -ne (Get-Item $file).Length -or (Read-DesktopScalar $proof) -ne '1'){
             throw 'Missing measured testimony or incomplete file'
         }
-        'Verified exact claim, score, file membership, registration and lineage'
+        if((Read-DesktopScalar $pathProof) -ne '1'){throw 'Published claim is not witnessed on its path'}
+        'Verified exact claim, score, file membership, registration, lineage and path testimony'
     } finally {
         $cleanup=[Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(90))
         try {$null=$engine.ForgetAsync($receipt.Witness,$cleanup.Token).GetAwaiter().GetResult()}
