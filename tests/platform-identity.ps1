@@ -1,10 +1,14 @@
 #Requires -Version 7
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Results)
+param(
+    [Parameter(Mandatory)][string]$Results,
+    [string]$Repository = "$PSScriptRoot/../../Laplace",
+    [switch]$Solution
+)
 $ErrorActionPreference='Stop'
 if(-not [IO.Path]::IsPathFullyQualified($Results)){throw 'Provide an absolute results directory.'}
 $null=[IO.Directory]::CreateDirectory($Results)
-$repo=(Resolve-Path "$PSScriptRoot/../../Laplace").Path
+$repo=(Resolve-Path -LiteralPath $Repository).Path
 . "$repo/scripts/win/machine-env.ps1"
 if($env:COMPUTERNAME -ine 'HART-DESKTOP'){throw 'Expected desktop development host.'}
 $db='laplace_auth_test_'+[guid]::NewGuid().ToString('N')
@@ -22,7 +26,18 @@ try{
     if($LASTEXITCODE){throw 'Application schema failed.'}
     $env:LAPLACE_TEST_APP_DB="Host=$server;Database=$db;Username=$env:USERNAME;SSL Mode=Require"
     $env:LAPLACE_APP_DB=$env:LAPLACE_TEST_APP_DB
-    dotnet test "$repo/app/Laplace.Endpoints.OpenAICompat.Tests" -c Release --no-build --filter 'FullyQualifiedName~PlatformAccessDatabaseTests|FullyQualifiedName~PlatformOwnerDatabaseTests|FullyQualifiedName~BrowserIdentityTests.PostgresIdentityStore|FullyQualifiedName~BrowserIdentityTests.BrowserWorkspaceChecks' >"$Results/app-database.log" 2>&1
+    if($Solution){
+        # Only the role and account tests use the disposable application schema.
+        # The chess integration tests require the populated local substrate.
+        $env:LAPLACE_TEST_DB = $maintenance
+        $env:LAPLACE_DB = "Host=$server;Database=$maintenance;Username=$env:USERNAME;SSL Mode=Require;Options=-c default_transaction_read_only=on"
+        $env:LAPLACE_CONNINFO = "host=$server dbname=$maintenance user=$env:USERNAME sslmode=require options='-c default_transaction_read_only=on'"
+        $target=(psql @pg -X -At -d $maintenance -c "SELECT current_database() WHERE EXISTS (SELECT 1 FROM public.consensus)")
+        if($LASTEXITCODE -or $target -cne $maintenance){throw 'Populated desktop substrate unavailable.'}
+        dotnet test "$repo/app/Laplace.slnx" -c Release --no-build --no-restore >"$Results/app-database.log" 2>&1
+    }else{
+        dotnet test "$repo/app/Laplace.Endpoints.OpenAICompat.Tests" -c Release --no-build --filter 'FullyQualifiedName~PlatformAccessDatabaseTests|FullyQualifiedName~PlatformOwnerDatabaseTests|FullyQualifiedName~BrowserIdentityTests.PostgresIdentityStore|FullyQualifiedName~BrowserIdentityTests.BrowserWorkspaceChecks' >"$Results/app-database.log" 2>&1
+    }
     if($LASTEXITCODE){throw 'Application database test failed.'}
     Get-Content "$Results/app-database.log" | Select-Object -Last 1
 }finally{
