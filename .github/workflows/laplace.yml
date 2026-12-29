@@ -63,6 +63,10 @@ on:
         default: false
   workflow_dispatch:
     inputs:
+      components_only:
+        description: "Verify and record components only. The calling product workflow owns staging and any promotion."
+        type: boolean
+        default: false
       engine_revision:
         description: "Optional full Engine commit already in main; its real CI must pass. Empty keeps the version lock's."
         type: string
@@ -86,6 +90,7 @@ on:
 concurrency:
   group: hart-server-laplace
   cancel-in-progress: false
+  queue: max
 env:
   # Cross-repository deployments coordinate on the actual host, beyond GitHub's
   # repository-local concurrency groups. Wait before touching the shared runtime.
@@ -344,7 +349,7 @@ jobs:
           echo "::error::the version lock could not be pushed"; exit 1
       # A newly verified set reaches production: the product delivery builds from this lock and promotes to hart-prod.
       - name: Promote the verified set to hart-prod
-        if: steps.lock.outputs.revision != ''
+        if: steps.lock.outputs.revision != '' && inputs.components_only != true
         env:
           GH_TOKEN: ${{ secrets.LAPLACE_CHECKOUT }}
           LOCK_REVISION: ${{ steps.lock.outputs.revision }}
