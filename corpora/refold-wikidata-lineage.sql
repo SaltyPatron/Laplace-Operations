@@ -1,13 +1,14 @@
 -- Run with psql -X on the desktop substrate. The default exercises one
 -- ordered batch and rolls back. -v apply=1 checks and publishes the whole set.
 \set ON_ERROR_STOP on
+\set VERBOSITY verbose
 \timing on
 \if :{?apply}
 \else
 \set apply 0
 \endif
 BEGIN;
-SET LOCAL search_path = pg_catalog, public, pg_temp;
+SET LOCAL search_path = pg_catalog, pg_temp, public;
 SET LOCAL lock_timeout = '10s';
 SET LOCAL application_name = 'laplace-wikidata-refold';
 DO $$
@@ -80,13 +81,17 @@ END $$;
 
 CREATE FUNCTION pg_temp.refold_range(first_seq bigint,last_seq bigint) RETURNS bigint
 LANGUAGE plpgsql AS $$
-DECLARE ids blake3[]; written bigint; verified bigint;
+DECLARE ids blake3[]; written bigint; verified bigint; started timestamptz;
 BEGIN
     SELECT array_agg(claim ORDER BY seq) INTO ids FROM refold_keys WHERE seq BETWEEN first_seq AND last_seq;
     IF cardinality(ids) IS DISTINCT FROM (last_seq-first_seq+1) THEN
         RAISE EXCEPTION 'Incomplete input [%..%]', first_seq,last_seq;
     END IF;
+    started:=clock_timestamp();
+    RAISE NOTICE 'Publishing [%..%] at %',first_seq,last_seq,started;
     written:=laplace_attest_series('stage.wikidata_refold_pending',ids);
+    RAISE NOTICE 'Published % including rivals in %',written,clock_timestamp()-started;
+    started:=clock_timestamp();
     SELECT count(*) INTO verified FROM laplace_series_snapshot('stage.wikidata_refold_pending',ids) s
         JOIN laplace_standings(ids) c USING(claim)
         WHERE (s.rating,s.deviation,s.volatility,s.matches) IS NOT DISTINCT FROM
@@ -94,12 +99,14 @@ BEGIN
     IF verified<>cardinality(ids) THEN
         RAISE EXCEPTION 'Standing parity % of % in [%..%]',verified,cardinality(ids),first_seq,last_seq;
     END IF;
-    RAISE NOTICE 'Verified [%..%] affected %',first_seq,last_seq,written;
+    RAISE NOTICE 'Verified [%..%] in %',first_seq,last_seq,clock_timestamp()-started;
     RETURN verified;
 END $$;
 -- Keep each invocation inside the native consensus chunk.
 \set batch 32768
 SELECT * FROM laplace_scan_counters(true);
+SELECT 'before' AS phase,s.* FROM laplace_standings(ARRAY(
+    SELECT claim FROM refold_keys WHERE seq<=8 ORDER BY seq)) s ORDER BY s.claim;
 \if :apply
 SELECT format('SELECT pg_temp.refold_range(%s,%s)',i,least(i+:batch-1,:total))
     FROM generate_series(1::bigint,:total,:batch) i ORDER BY i \gexec
@@ -107,6 +114,8 @@ SELECT format('SELECT pg_temp.refold_range(%s,%s)',i,least(i+:batch-1,:total))
 EXPLAIN (ANALYZE,BUFFERS) SELECT pg_temp.refold_range(1,least(:batch,:total));
 \endif
 SELECT * FROM laplace_scan_counters();
+SELECT 'after' AS phase,s.* FROM laplace_standings(ARRAY(
+    SELECT claim FROM refold_keys WHERE seq<=8 ORDER BY seq)) s ORDER BY s.claim;
 SELECT w.name,w.witness,w.lineage,w.trust FROM laplace_witnesses_named() w JOIN desired d USING(name) ORDER BY name;
 DROP TABLE stage.wikidata_refold_pending;
 \if :apply
