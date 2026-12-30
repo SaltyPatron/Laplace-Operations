@@ -101,7 +101,7 @@ Laplace Operator & Developer CLI (laplace-ops) — canonical database: 'laplace'
 DEPLOY A RELEASE
   deploy desktop [-Plan]          Resolve local dependencies, migrate, activate and verify
   deploy staging [-Wait]          Verify components and install the product on hart-server
-  deploy production [-Wait]       Build once on hart-cloud, verify on staging, then activate on hart-prod
+  deploy production [-Wait]       Verify the locked sources on staging, then pull the same-zone cloud delta on hart-prod
   Production leases hart-cloud. Add -QualifyCloud to a staging deploy for AVX-512 checks.
   components cloud [-Wait]        Explicit isolated hart-cloud qualification, no traffic switch
   inventory -Installed [-Json]    Compare both installed releases, services and the active database
@@ -661,14 +661,8 @@ if ($Wait) {
     & node "$PSScriptRoot/audit/watch-run.mjs" $Repository $runId
     $operationExit = $LASTEXITCODE
     if ($Operation -in 'status','verify') {
-        . "$PSScriptRoot/laplace.env.ps1"
-        $evidence = Join-Path $env:LAPLACE_WORK "operations/$runId"
-        [void](New-Item -ItemType Directory -Path $evidence -Force)
-        & gh run download $runId --repo $Repository --name "application-verification-$Target-$runId" --dir $evidence
-        if ($LASTEXITCODE -ne 0) { throw "Cannot retrieve the operation evidence for $runId" }
-        Write-Host "Saved installed status and verification: $evidence"
-        $receipt = Join-Path $evidence 'application-verification.json'
-        if (Test-Path -LiteralPath $receipt) { Get-Content -LiteralPath $receipt }
+        $site = @{ staging = 'hart-server'; production = 'hart-prod'; cloud = 'hart-cloud' }[$Target]
+        Write-Host "Verification evidence stays on $site under the runner account in .local/state/laplace-ci/evidence/*-$runId-*-verify-application-verification-$Target-$runId.tar"
     }
     exit $operationExit
 }

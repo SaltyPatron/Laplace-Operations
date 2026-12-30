@@ -23,13 +23,8 @@ if [[ $1 == api ]]; then
       '{workflow_runs:[{id:7,head_sha:$revision,head_branch:$branch,path:".github/workflows/laplace.yml",event:"push"}]}' ;;
     */jobs\?*) jq -n --arg missing "${NATIVE_MISSING_JOB:-}" '{jobs:["native (icx-release)","native (gcc-release)","isa"] |
       map(. as $name | {name:$name,conclusion:(if $name==$missing then "failure" else "success" end)})}' ;;
-    */artifacts\?*) jq -n --argjson expired "${NATIVE_EXPIRED:-false}" '{artifacts:[{name:"native-prepared-inputs",expired:$expired}]}' ;;
     *) exit 90 ;;
   esac
-elif [[ $1 == run && $2 == download ]]; then
-  while [[ $# -gt 0 && $1 != --dir ]]; do shift; done
-  [[ $# == 2 ]] || exit 91
-  cp -a "$NATIVE_INPUT_FIXTURE/input/." "$2/"
 else exit 92
 fi
 SH
@@ -53,13 +48,18 @@ git -C "$work/native" init -q
 git -C "$work/native" add scripts
 git -C "$work/native" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm fixture
 export NATIVE_REVISION=$(git -C "$work/native" rev-parse HEAD)
+if bash "$ROOT/native-inputs.sh" resolve fixture "$NATIVE_REVISION" > "$work/rejected.log" 2>&1; then
+  echo 'FAIL accepted missing local inputs' >&2; exit 1
+fi
+shared="$LAPLACE_BUILD/native-prepared-inputs/$NATIVE_REVISION"
+mkdir -p "$shared"
 test "$(bash "$ROOT/native-inputs.sh" resolve fixture "$NATIVE_REVISION")" = 7
 for missing in 'native (icx-release)' 'native (gcc-release)'; do
   if NATIVE_MISSING_JOB="$missing" bash "$ROOT/native-inputs.sh" resolve fixture "$NATIVE_REVISION" > "$work/rejected.log" 2>&1; then
     echo "FAIL incomplete qualification accepted: $missing" >&2; exit 1
   fi
 done
-for rejected in NATIVE_EXPIRED=true NATIVE_RUN_BRANCH=feature NATIVE_RUN_REVISION=0000000000000000000000000000000000000000; do
+for rejected in NATIVE_RUN_BRANCH=feature NATIVE_RUN_REVISION=0000000000000000000000000000000000000000; do
   if env "$rejected" bash "$ROOT/native-inputs.sh" resolve fixture "$NATIVE_REVISION" > "$work/rejected.log" 2>&1; then
     echo "FAIL unqualified Native artifact accepted: $rejected" >&2; exit 1
   fi
@@ -69,7 +69,7 @@ for rejected in NATIVE_API_ERROR=1 NATIVE_INVALID_JSON=1; do
     echo "FAIL broken API response accepted: $rejected" >&2; exit 1
   fi
 done
-echo 'PASS Native selection requires matching main revision, compiler/ISA success and live artifact; API errors fail'
+echo 'PASS Native selection requires matching main revision, both compiler jobs and local inputs; API errors fail'
 
 printf '{}\n' > "$work/input/manifest.json"
 for name in tier0.bin tier0.flags tier0.flags.layout tier0.highway; do
@@ -80,6 +80,7 @@ for name in tier0.bin tier0.flags tier0.flags.layout tier0.highway; do
     "$work/input/manifest.json" > "$work/input/next.json"
   mv "$work/input/next.json" "$work/input/manifest.json"
 done
+cp -a "$work/input/." "$shared/"
 bash "$ROOT/native-inputs.sh" prepare "$work/native"
 cache=$(jq -er .cache "$LAPLACE_BUILD/Laplace-Native/selected-inputs.json")
 mode=$(stat -c %a "$cache")
@@ -113,3 +114,5 @@ fi
 grep -Fq 'CI build root traverses a symlink' "$work/redirected.log"
 test "$(wc -l < "$work/gh.log")" = "$calls"
 echo 'PASS a redirected cache parent is refused before cache access or permission publication'
+
+if grep -E 'artifacts|run download|run rerun' "$work/gh.log"; then exit 1; fi

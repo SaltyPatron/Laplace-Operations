@@ -76,7 +76,8 @@ def main():
     receipt['finished_at'] = datetime.now(timezone.utc).isoformat()
     (args.output / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
     database = receipt.get('database', {})
-    print(json.dumps({'passed': receipt['passed'], 'receipt': str(args.output / 'receipt.json'),
+    unresolved = database.get('closure', {}).get('unresolved_references')
+    print(json.dumps({'unresolved_references': unresolved, 'passed': receipt['passed'], 'receipt': str(args.output / 'receipt.json'),
                       'entities': database.get('entities'), 'maximum_tier': database.get('maximum_tier'),
                       'checks': receipt.get('checks'), 'error': receipt.get('error')}))
     summary = os.environ.get('GITHUB_STEP_SUMMARY')
@@ -85,6 +86,7 @@ def main():
             stream.write('## Admitted data readback\n\n')
             stream.write(f"Result: {'passed' if receipt['passed'] else 'failed'}. "
                          f"Exact entities: {database.get('entities')}; maximum tier: {database.get('maximum_tier')}.\n\n")
+            stream.write(f"Unresolved references: {unresolved if unresolved is not None else 'unavailable'}.\n\n")
             stream.write('| Check | Passed |\n|---|---|\n')
             for name, passed in receipt.get('checks', {}).items():
                 stream.write(f'| {name} | {passed} |\n')
