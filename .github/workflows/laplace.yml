@@ -246,6 +246,8 @@ jobs:
         with: { persist-credentials: false, repository: "${{ github.repository_owner }}/Laplace-MCP", ref: "${{ needs.resolve.outputs.mcp }}", path: Laplace-MCP, token: "${{ secrets.LAPLACE_CHECKOUT }}" }
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: { persist-credentials: false, repository: "${{ github.repository_owner }}/Salty-Suite", ref: "${{ needs.resolve.outputs.salty_suite }}", path: Salty-Suite, token: "${{ secrets.LAPLACE_CHECKOUT }}" }
+      - name: Check runner labels and private storage before deployment
+        run: python3 Laplace-Operations/audit/private-ci.py Laplace-Operations Laplace-Native Laplace-postgres Laplace-Engine Laplace-MCP
       - name: the reseed policy
         id: policy
         env:
@@ -267,18 +269,12 @@ jobs:
             echo '```'; ./Laplace-Operations/seed-stamp.sh show; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Receive the canonical caches verified for the selected Native revision
         env:
-          GH_TOKEN: ${{ secrets.LAPLACE_CHECKOUT }}
           NATIVE_SHA: ${{ needs.resolve.outputs.native }}
-          NATIVE_RUN: ${{ needs.resolve.outputs.native_run }}
         run: |
+          set -euo pipefail
           dest="${RUNNER_TEMP:?}/native-prepared-inputs"
-          rm -rf "$dest" && mkdir -p "$dest"
-          shared_dir="${LAPLACE_BUILD%/agents/*}/native-prepared-inputs/$NATIVE_SHA"
-          if [[ -d "$shared_dir" ]]; then
-            cp -a --reflink=auto --no-preserve=ownership "$shared_dir/." "$dest/"
-          else
-            gh run download "$NATIVE_RUN" --repo SaltyPatron/Laplace-Native --name native-prepared-inputs --dir "$dest"
-          fi
+          mkdir -p "$dest"
+          bash Laplace-Operations/native-inputs.sh stage "$NATIVE_SHA" "$dest"
       - name: Provide the pinned Rust compiler for recipe grammar generation
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:

@@ -4,7 +4,7 @@ set -euo pipefail
 fail() { echo "$*" >&2; exit 1; }
 digest() { local value; value=$(sha256sum < "$1") || return; printf '%s' "${value%% *}"; }
 resolve() {
-  local owner=$1 revision=$2 runs eligible run jobs artifacts passed available pending expired=
+  local owner=$1 revision=$2 runs eligible run jobs passed pending
   local shared_dir="${LAPLACE_BUILD:+${LAPLACE_BUILD%/agents/*}/native-prepared-inputs/$revision}"
   [[ $owner =~ ^[A-Za-z0-9-]+$ && $revision =~ ^[0-9a-f]{40}$ ]] || fail 'Expected repository owner and full Native revision'
   runs=$(gh api --paginate "repos/$owner/Laplace-Native/actions/runs?head_sha=$revision&per_page=100") || return
@@ -17,31 +17,27 @@ resolve() {
     passed=$(jq -sr '[.[].jobs[] | select(.conclusion == "success") | .name] |
       contains(["native (icx-release)","native (gcc-release)"])' <<< "$jobs") || return
     [[ $passed == true ]] || continue
-    if [[ -n ${shared_dir:-} && -d $shared_dir ]]; then
+    if [[ -d $shared_dir && ! -L $shared_dir ]]; then
       printf '%s\n' "$run"
       return
     fi
-    artifacts=$(gh api --paginate "repos/$owner/Laplace-Native/actions/runs/$run/artifacts?per_page=100") || return
-    available=$(jq -sr 'any(.[].artifacts[]; .name == "native-prepared-inputs" and .expired == false)' <<< "$artifacts") || return
-    if [[ $available == true ]]; then
-      printf '%s\n' "$run"
-      return
-    fi
-    expired=$run
   done <<< "$eligible"
-  # A passing run whose inputs expired (Native keeps them 7 days): run it again for the same revision, once, and wait.
-  if [[ -n ${expired:-} && -z ${NATIVE_INPUTS_RERUN:-} ]]; then
-    echo "Native inputs of run $expired for $revision expired; running it again to regenerate them" >&2
-    gh run rerun "$expired" --repo "$owner/Laplace-Native" >&2 || fail "Native inputs for $revision expired and run $expired could not be rerun"
-    export NATIVE_INPUTS_RERUN=$expired; sleep 30; resolve "$owner" "$revision"; return
-  fi
   # Siblings build from Native main; wait while its run for this revision is queued or executing (Native has its own runner).
   pending=$(jq -sr --arg revision "$revision" '[.[].workflow_runs[] | select(.head_sha == $revision and
     .head_branch == "main" and .path == ".github/workflows/laplace.yml" and (.status == "in_progress" or .status == "queued" or .status == "waiting" or .status == "pending" or .status == "requested"))] | length' <<< "$runs") || return
   if (( pending > 0 && SECONDS < ${LAPLACE_NATIVE_WAIT:-5400} )); then
     echo "Native run for $revision not finished; waiting" >&2; sleep 60; resolve "$owner" "$revision"; return
   fi
-  fail "No verified Native cache artifact for revision $revision: no passing Native main run for it$([[ -n ${NATIVE_INPUTS_RERUN:-} ]] && echo " (rerun of $NATIVE_INPUTS_RERUN did not finish within ${LAPLACE_NATIVE_WAIT:-5400} s)")"
+  fail "No passing Native main run with locally published inputs for $revision at $shared_dir"
+}
+stage() {
+  local revision=$1 dest=$2
+  [[ $revision =~ ^[0-9a-f]{40}$ && -d $dest && ! -L $dest && -z $(ls -A -- "$dest") ]] || fail 'Expected a full Native revision and empty scratch directory'
+  : "${LAPLACE_BUILD:?}"
+  local shared_dir="${LAPLACE_BUILD%/agents/*}/native-prepared-inputs/$revision"
+  [[ -d $shared_dir && ! -L $shared_dir ]] || fail "Missing local Native inputs: $revision"
+  cp -a --reflink=auto --no-preserve=ownership -- "$shared_dir/." "$dest/"
+  verify "$dest"
 }
 verify() {
   local directory=$1 name expected bytes
@@ -118,13 +114,7 @@ prepare() (
   fi
   run=$(resolve "$GITHUB_REPOSITORY_OWNER" "$revision")
   temporary=$(mktemp -d "$RUNNER_TEMP/native-inputs.XXXXXXXX")
-  local shared_dir="${LAPLACE_BUILD%/agents/*}/native-prepared-inputs/$revision"
-  if [[ -d $shared_dir ]]; then
-    cp -a --reflink=auto --no-preserve=ownership -- "$shared_dir/." "$temporary/"
-  else
-    gh run download "$run" --repo "$GITHUB_REPOSITORY_OWNER/Laplace-Native" --name native-prepared-inputs --dir "$temporary"
-  fi
-  verify "$temporary"
+  stage "$revision" "$temporary"
   cache=$(LAPLACE_TIER0="$temporary/tier0.bin" bash "$native/scripts/ci-prepared-inputs.sh")
   verify "$cache"
   publish_readers "$cache"
@@ -140,5 +130,6 @@ prepare() (
 case ${1:-} in
   resolve) [[ $# == 3 ]] || exit 2; resolve "$2" "$3" ;;
   prepare) [[ $# == 2 ]] || exit 2; prepare "$2" ;;
-  *) echo 'Usage: native-inputs.sh resolve OWNER REVISION | prepare NATIVE_SOURCE' >&2; exit 2 ;;
+  stage) [[ $# == 3 ]] || exit 2; stage "$2" "$3" ;;
+  *) echo 'Usage: native-inputs.sh stage REVISION DEST | resolve OWNER REVISION | prepare NATIVE_SOURCE' >&2; exit 2 ;;
 esac
