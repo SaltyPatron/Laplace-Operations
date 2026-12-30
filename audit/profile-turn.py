@@ -32,14 +32,24 @@ def fields(tokens):
 
 
 def operator(words):
-    if words[:2] in (["GIN", "join"], ["GIN", "stream"], ["covering", "index-only"]):
+    if words[:2] in (["GIN", "join"], ["GIN", "stream"], ["covering", "index-only"],
+                     ["GIN", "counts"], ["posting", "pages"], ["posting", "pairs"]):
         return dict(kind=" ".join(words[:2]), relation=words[2], **fields(words[3:]))
+    if words[:3] == ["B-tree", "read", "stream"]:
+        return dict(kind="B-tree stream", relation=words[3], **fields(words[4:]))
+    if words[0] == "masked":
+        return dict(kind="masked", relation=words[1], **fields(words[2:]))
+    if words[:2] in (["GIN", "absence"], ["proof", "keys:"], ["posting", "statistics:"],
+                     ["loss", "statistics:"], ["inline", "loss:"], ["local", "loss:"],
+                     ["GIN", "replay"], ["ordered", "paths"]):
+        return dict(kind=" ".join(words[:2]).rstrip(":"), detail=" ".join(words[2:]))
     if words[0] == "bitmap":
         return dict(kind="path bitmap", relation=words[1], **fields(words[2:]))
     if words[1] == "bitmap":
         return dict(kind="key bitmap", relation=words[0], **fields(words[2:]))
     if words[:3] == ["salience", "excluded", "claim"]:
-        return dict(kind="excluded", **fields(words[3:]))
+        values = " ".join(words[3:]).replace("duplicate claims=", "duplicate_claims=")
+        return dict(kind="excluded", **fields(values.split()))
     raise ValueError("Unknown PG operator record")
 
 
@@ -66,6 +76,13 @@ def summarize(probes):
                               bitmap_lossy_pages=op["lossy_pages"])
             elif kind == "GIN stream":
                 totals.update(stream_blocks=op["blocks"])
+            elif kind == "masked":
+                totals.update(mask_streams=op["streams"], mask_batched=op["batched"],
+                              mask_replayed=op["replayed"], mask_seeks=op["mask_seeks"])
+            elif kind == "posting pages":
+                totals.update(posting_page_requests=op["reads"], posting_leaves=op["leaves"])
+            elif kind == "posting pairs":
+                totals.update(counts_ms=op["counts_ms"], pairs_ms=op["pairs_ms"])
             elif kind == "covering index-only":
                 totals.update(covering_keys=op["keys"], vm_hits=op["vm_hits"],
                               heap_fetches=op["heap_fetches"])
