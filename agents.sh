@@ -194,11 +194,11 @@ status(){ part status; local missing=0 r repo local_state remote wf
   [ "$missing" = 0 ] && say "every repository" "with a self-hosted workflow has its runner" || say "RUNNERS MISSING" "see above"
   return $missing
 }
-# the workflows of a repository whose jobs run on a self-hosted runner (their file names), from GitHub
+# the workflows of a repository whose jobs target a Laplace self-hosted runner (their file names), from GitHub
 selfhosted(){ local f c
   for f in $(gh_op "api repos/$owner/$1/contents/.github/workflows --jq '.[].path'" 2>/dev/null); do
     c=$(gh_op "api repos/$owner/$1/contents/$f --jq .content" 2>/dev/null | base64 -d 2>/dev/null) || true
-    if grep -q 'runs-on:.*self-hosted' <<<"$c"; then basename "$f"; fi; done; }
+    if grep -qiE 'runs-on:.*self-hosted.*laplace' <<<"$c"; then basename "$f"; fi; done; }
 remove(){ repo=$1; part "remove $repo"; r=$agent_home/$repo/runner
   [ -d "$r" ] || { say "$repo" "nothing here"; return; }
   ( cd "$r"; [ -f .service ] && { ./svc.sh stop >/dev/null 2>&1 || true; ./svc.sh uninstall >/dev/null 2>&1 || true; } )

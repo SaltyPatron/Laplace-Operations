@@ -2,6 +2,7 @@
 # The machine Laplace runs on, declared once and converged: the one step that needs root (Operations: Setup, Database).
 #
 #   sudo ./setup.sh            everything below, in order; each part looks at the state and makes only what is missing
+#   sudo ./setup.sh --as-is    run the current checkout without fast-forwarding Laplace-Operations to its upstream first
 #   sudo ./setup.sh access     one part, or several: volumes | packages | rights | kernel | swap | deps | cluster | settings | access |
 #                              appdb | backup | site | runtime | modular | restart-controller | agents | shared | locks | logging | idlestop | report
 #   sudo ./setup.sh machine    public declaration permissions only; no packages, database or service changes
@@ -58,6 +59,32 @@ if [[ ${1:-} == runtime && ( $# == 1 || ${2:-} == --* ) ]]; then
   exec python3 "$here/installation/runtime.py" "$@"
 fi
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+setup_as_is=0
+setup_args=()
+for _arg in "$@"; do
+  if [[ $_arg == --as-is ]]; then setup_as_is=1; else setup_args+=("$_arg"); fi
+done
+set -- "${setup_args[@]}"
+setup_current() {
+  local owner branch before after
+  owner=$(stat -c %U "$here")
+  g() { runuser -u "$owner" -- git -C "$here" "$@"; }
+  g rev-parse --git-dir >/dev/null 2>&1 || { echo "  $here is not a git checkout: --as-is runs it anyway." >&2; return 1; }
+  branch=$(g symbolic-ref -q --short HEAD) || { echo "  $here is on no branch (detached HEAD): check out main, or --as-is." >&2; return 1; }
+  g rev-parse -q --verify '@{upstream}' >/dev/null 2>&1 || { echo "  $here: $branch follows no upstream: --as-is runs it anyway." >&2; return 1; }
+  [[ -z "$(g status --porcelain --untracked-files=no)" ]] || { echo "  $here has changed files:" >&2; g status --short --untracked-files=no | head -10 >&2; echo "  commit or drop them, or --as-is." >&2; return 1; }
+  before=$(g rev-parse HEAD)
+  g fetch -q || { echo "  $here: its upstream could not be fetched: --as-is runs it anyway." >&2; return 1; }
+  g merge -q --ff-only '@{upstream}' || { echo "  $here: $branch has commits its upstream does not: --as-is runs it anyway." >&2; return 1; }
+  after=$(g rev-parse HEAD)
+  if [[ "$before" != "$after" ]]; then
+    echo "=== $here brought from ${before:0:12} to ${after:0:12} ($branch): running what arrived"
+    exec env LAPLACE_SETUP_CURRENT="$after" bash "$here/$(basename "${BASH_SOURCE[0]}")" "$@"
+  fi
+}
+if [[ $setup_as_is == 0 && -z ${LAPLACE_SETUP_CURRENT:-} && ! ( $# == 1 && $1 == machine ) ]]; then
+  setup_current "$@" || exit 1
+fi
 . "$here/machine-config.sh"
 machine_config_permissions
 if [[ $# == 1 && $1 == machine ]]; then
