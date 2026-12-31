@@ -107,7 +107,9 @@ if($mono.Count){
     }else{
         $arguments=@('-Publish','-ComponentSelection',($mono -join ','))
         if($Force){$arguments+='-Force'}
-        $steps+=@{name='Build selected components, compose and activate IIS';script="$source/deploy/windows/Build-IisPackage.ps1";arguments=$arguments;component_receipt=$true;selection='iis';inputs=$clientInputs+@('Laplace:app','Laplace:db','Laplace:web','Laplace:deploy/windows','Laplace:scripts/windows-components.py','Laplace:scripts/documentation.py','Laplace:scripts/web-artifact.py','Laplace:.github/actions/documentation/action.yml','Laplace-Native','Laplace-postgres','Laplace-Engine')}
+        $iisInputs = $clientInputs+@('Laplace:app','Laplace:db','Laplace:web','Laplace:deploy/windows','Laplace:scripts/windows-components.py','Laplace:scripts/documentation.py','Laplace:scripts/web-artifact.py','Laplace:.github/actions/documentation/action.yml','Laplace-Native','Laplace-postgres','Laplace-Engine')
+        if (Test-Path -LiteralPath (Join-Path $env:LAPLACE_SRC 'Laplace-UI/package.json')) { $iisInputs += 'Laplace-UI' }
+        $steps+=@{name='Build selected components, compose and activate IIS';script="$source/deploy/windows/Build-IisPackage.ps1";arguments=$arguments;component_receipt=$true;selection='iis';inputs=$iisInputs}
     }
 }
 if($selected.Contains('uci')){
