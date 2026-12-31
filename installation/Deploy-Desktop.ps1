@@ -17,7 +17,9 @@ $source = if ($SourcePath) { [IO.Path]::GetFullPath($SourcePath) } else { Join-P
 if (-not $Plan -and -not $Package -and -not $AsIs -and -not $env:LAPLACE_DEPLOY_CURRENT) {
     $moved = $false
     $checkouts = [ordered]@{ 'Laplace-Operations'=$operations; 'Laplace'=$source }
-    foreach ($name in 'Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP') { $checkouts[$name] = Join-Path $env:LAPLACE_SRC $name }
+    foreach ($name in 'Laplace-Native','Laplace-postgres','Laplace-Engine','Laplace-MCP','Laplace-UCI') { $checkouts[$name] = Join-Path $env:LAPLACE_SRC $name }
+    $uiCheckout = Join-Path $env:LAPLACE_SRC 'Laplace-UI'
+    if (Test-Path -LiteralPath $uiCheckout) { $checkouts['Laplace-UI'] = $uiCheckout }
     foreach ($entry in $checkouts.GetEnumerator()) {
         $name = $entry.Key; $path = $entry.Value
         if (-not (Test-Path -LiteralPath (Join-Path $path '.git'))) { throw "$path is not a git checkout: nothing says what revision it is (-AsIs deploys it anyway)" }

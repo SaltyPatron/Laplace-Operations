@@ -36,7 +36,8 @@ if(Test-Path -LiteralPath $artifactReceipt){
     $api = (Invoke-Program dotnet @('msbuild',$project,'-getProperty:TargetPath','-p:Configuration=Release','-p:Platform=AnyCPU')).Trim()
 }
 if (-not (Test-Path -LiteralPath $api)) { throw 'Build this checkout first: ./laplace.ps1 build' }
-$web = Join-Path $SourcePath 'web/dist'
+$uiDist = Join-Path $env:LAPLACE_SRC 'Laplace-UI/dist/deploy'
+$web = if (Test-Path -LiteralPath "$uiDist/index.html") { $uiDist } else { Join-Path $SourcePath 'web/dist' }
 if (-not (Test-Path -LiteralPath "$web/index.html")) { throw 'Build this checkout first: the web distribution is missing.' }
 $tier0Artifact = if ($packaged -and (Test-Path -LiteralPath (Join-Path $artifacts.package 'share/laplace/tier0.bin'))) {
     Join-Path $artifacts.package 'share/laplace/tier0.bin'
