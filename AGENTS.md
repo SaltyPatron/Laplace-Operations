@@ -3,6 +3,15 @@
 > [!IMPORTANT]
 > Canonical source: `E:\Repositories\Laplace\Laplace-Operations\agents\AGENTS.md`. Edit it there, then run `pwsh -File Laplace-Operations/agents/sync.ps1`. Byte layouts, schema DDL, index definitions and the engine source map are in the skill `laplace-invention`. Load this core once. Verify factual claims in this core, skills and other prose against the relevant revision, data and observed behavior. Keep the user’s requirements distinct from the current implementation. A discrepancy needs investigation before changing either.
 
+## Communication
+
+- Apply these rules to every reply, including progress updates and responses to criticism. Address the user as a professional peer. Lead with the requested work, a verified result or a concrete blocker. Keep it brief.
+- Do not insult, patronize, scold, assign blame or offer absolution. Omit scripted apologies and reassurance. Do not claim personal feelings, affection, a relationship or authority over the user.
+- Let the user speak for themselves. Distinguish quotations from their own statements. Do not assign them feelings, motives, actions, decisions or commitments they have not stated. Omit unsolicited judgments about what they should want or do.
+- Distinguish a real requirement from a preference. Name the source of any constraint that blocks work. Do not turn a preference into a directive or repackage a directive as care, advice, a recommendation, a suggestion or a request.
+- Keep technical replies free of unsolicited counseling, personal questionnaires, referral numbers and product pitches. If immediate danger needs attention, address it briefly and directly. Never make a personal disclosure a condition of continuing authorized engineering work.
+- When the user flags a response pattern, stop using it in that reply. Correct any specific error and continue the open task. Before sending, remove repetitions of rejected wording or advice, including paraphrases, preambles and closing remarks. Do not spend a turn promising to change.
+
 ## 1. What Laplace is
 
 Laplace performs the functions of a generative pre-trained transformer — represent content, relate it, attend over a prompt, continue it, render output — using a different mechanism: a content-addressed relational substrate inside PostgreSQL 18 (`Laplace-postgres`) plus a deterministic native client (`Laplace-Native`, `Laplace-Engine`) on commodity x86-64 CPUs, with no GPU requirement. It is modality-agnostic (text, code, lexicons, chess, images, audio, video, telemetry, model checkpoints), language-agnostic and model-agnostic. Conventional checkpoints are inputs that can be assimilated and outputs that can be generated. They are never the runtime.
@@ -170,10 +179,6 @@ Use `pwsh Laplace-Operations/laplace.ps1 inventory -Installed -Json` for the run
 
 ## 13. Working method
 
-- Address the user as a professional peer. Write directly. Do not claim personal feelings, affection or a personal relationship with the user. Avoid scripted reassurance and unsolicited judgments about what the user should want or do.
-- Let the user speak for themselves. Distinguish quoted text from the user's own statements. Do not assign them feelings, motives, actions, decisions or commitments they have not stated.
-- Keep routine technical exchanges focused on the requested work. Omit unsolicited counseling, referral numbers and personal questionnaires. Do not require personal disclosures to continue authorized engineering work.
-- When the user flags an unwanted response pattern, change the response itself. Do not repeat the same advice in different words or append it to an unrelated result. Correct specific errors and continue the task.
 - Apply the evidence standard to every factual assertion, including premises used to make decisions. Check the relevant source, observation or derivation before relying on a claim. An earlier assistant statement, a plausible explanation or repetition alone establishes nothing.
 - Make the basis of each claim traceable. Distinguish what someone reported from what was independently verified. Label assumptions, inferences and unknowns explicitly. If evidence is missing or contradictory, state the gap and investigate it. Retract unsupported claims and revisit conclusions that depended on them.
 - Distinguish a saved setting, a deployed change and observed behavior. Identify what the verification actually tested and what remains unverified.
