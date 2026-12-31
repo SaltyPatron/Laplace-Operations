@@ -53,7 +53,7 @@ class Snapshot:
         self.process.stdout.close()
 
 
-def inventory(root):
+def inventory(root, requested=None):
     """Compare only repository files. Never read a path supplied by a witness."""
     files = {}
     source = root / "Laplace-Engine/recipes/workspace-code/source"
@@ -61,17 +61,25 @@ def inventory(root):
     for repo in repos:
         if repo.casefold() == "laplace-refactor" or repo in (".", ".."):
             raise ValueError("unexpected workspace recipe path")
+        if requested is not None and not any(key.startswith(repo + "/") for key in requested):
+            continue
         base = (root / repo).resolve()
         if base.parent != root or base.name != repo or not (base / ".git").exists():
             raise ValueError(f"missing workspace repository {repo}")
         listing = subprocess.check_output(["git", "-C", str(base), "ls-files", "-z", "--cached", "--others", "--exclude-standard"])
         for name in listing.decode("utf-8").split("\0"):
+            if requested is not None and repo + "/" + name not in requested:
+                continue
             if not name or any(part.startswith(".") for part in Path(name).parts[:-1]):
                 continue
             path = base / name
             if path.is_file() and path.resolve().is_relative_to(base):
                 files[repo + "/" + name] = path
     return files
+
+
+def workspace_witnesses(db):
+    return db.rows("SELECT to_json(witness) FROM laplace_witnesses_named() WHERE name='Laplace Workspace'")
 
 
 def files_at(db, root):
@@ -299,7 +307,7 @@ def main():
                     previous[item["file"]] = item
     start = time.monotonic()
     with Snapshot() as db, args.out.open("x", encoding="utf-8") as out:
-        witnesses = db.rows("SELECT to_json(witness) FROM laplace_witnesses_named() WHERE name='Laplace Workspace'")
+        witnesses = workspace_witnesses(db)
         if not args.trunk and len(witnesses) != 1:
             raise SystemExit(f"expected one workspace witness, found {len(witnesses)}")
         root = args.trunk or witnesses[0]
