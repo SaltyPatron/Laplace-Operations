@@ -8,7 +8,7 @@ import {publication, summarizePublication} from './publication.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repositories = ['Laplace-Operations', 'Laplace', 'Laplace-Native', 'Laplace-postgres',
-  'Laplace-Engine', 'Laplace-MCP', 'Laplace-UCI', 'Laplace-Prototype', 'Laplace-Conventional',
+  'Laplace-Engine', 'Laplace-MCP', 'Laplace-UCI', 'Laplace-UI', 'Laplace-Prototype', 'Laplace-Conventional',
   'Laplace-Wiki', 'Salty-Suite', 'ScriptWriter', 'code-search'];
 const source = /(?:\.(?:sh|bash|ps1|psm1|py|cmd|bat|mjs|cjs|rb|sql|cmake|targets|service|timer)|(?:^|\/)(?:laplace-ops|Makefile|CMakeLists.txt|package.json|laplace.env)|^\.github\/.+\.ya?ml)$/i;
 const scripted = /(?:^|\/)(?:scripts|tools|audit|tests?|e2e|\.github)\/.+\.(?:js|jsx|ts|tsx)$/i;

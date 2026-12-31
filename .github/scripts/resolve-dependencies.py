@@ -12,11 +12,11 @@ import time
 import urllib.error
 import urllib.request
 
-COMPONENTS = {'native': 'Laplace-Native', 'postgres': 'Laplace-postgres', 'engine': 'Laplace-Engine', 'mcp': 'Laplace-MCP', 'uci': 'Laplace-UCI', 'salty_suite': 'Salty-Suite'}
+COMPONENTS = {'native': 'Laplace-Native', 'postgres': 'Laplace-postgres', 'engine': 'Laplace-Engine', 'mcp': 'Laplace-MCP', 'uci': 'Laplace-UCI', 'ui': 'Laplace-UI', 'salty_suite': 'Salty-Suite'}
 LOCK = Path(__file__).resolve().parents[2] / 'components.lock.tsv'
 DISPATCH_WORKFLOWS = {
     'native': 'laplace.yml', 'postgres': 'laplace.yml', 'engine': 'laplace.yml',
-    'mcp': 'laplace.yml', 'uci': 'build.yml',
+    'mcp': 'laplace.yml', 'uci': 'build.yml', 'ui': 'laplace.yml',
 }
 
 # Keep the trigger and the content key in agreement (tests/dependency-revisions.py).

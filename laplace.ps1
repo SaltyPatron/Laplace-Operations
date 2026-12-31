@@ -619,7 +619,7 @@ if ($Operation -eq 'runs') {
         & gh run list --repo $Repository --limit 12
         exit $LASTEXITCODE
     }
-    foreach ($repo in @('SaltyPatron/Laplace','SaltyPatron/Laplace-Operations','SaltyPatron/Laplace-Native','SaltyPatron/Laplace-postgres','SaltyPatron/Laplace-Engine','SaltyPatron/Laplace-MCP','SaltyPatron/Laplace-UCI')) {
+    foreach ($repo in @('SaltyPatron/Laplace','SaltyPatron/Laplace-Operations','SaltyPatron/Laplace-Native','SaltyPatron/Laplace-postgres','SaltyPatron/Laplace-Engine','SaltyPatron/Laplace-MCP','SaltyPatron/Laplace-UCI','SaltyPatron/Laplace-UI')) {
         Write-Host "=== $repo ===" -ForegroundColor Cyan
         & gh run list --repo $repo --limit 4
     }

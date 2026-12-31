@@ -30,7 +30,8 @@ export function inspect() {
         '-o','ConnectTimeout=12', name, 'python3', '-I', '-', name], {encoding:'utf8', input, timeout:120000});
       const host = result.hosts[name] = JSON.parse(data);
       const check = (ok, message) => { if (!ok) errors.push(name + ' ' + message); };
-      check(host.product === product && host.web === product, 'application or web revision differs from main');
+      const expectedWeb = components['Laplace-UI'] ?? product;
+      check(host.product === product && host.web === expectedWeb, 'application or web revision differs from main/lock');
       check(host.operations && host.lock === lock, 'installed lock differs from published lock');
       check(host.receipt && !host.damaged.length, 'missing or damaged release inventory ' + host.damaged.join(', '));
       check(host.connector === components['Laplace-UCI'] && host.connectorMatches, 'connector selection or payload differs');

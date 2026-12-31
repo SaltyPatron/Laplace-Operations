@@ -48,7 +48,7 @@ if [[ "$operation" == help || "$operation" == --help || "$operation" == -h ]]; t
 if [[ "$qualify" == 1 && "$operation" != deploy ]]; then usage >&2; exit 2; fi
 if [[ "$operation" == runs ]]; then
   [[ "$target" == local && "$wait" == 0 && "$force" == false && ${#arguments[@]} == 0 ]] || { usage >&2; exit 2; }
-  for repository in Laplace Laplace-Native Laplace-postgres Laplace-Engine Laplace-MCP Laplace-UCI Laplace-Operations; do
+  for repository in Laplace Laplace-Native Laplace-postgres Laplace-Engine Laplace-MCP Laplace-UCI Laplace-UI Laplace-Operations; do
     echo "$repository"
     gh run list --repo "${LAPLACE_GITHUB:-SaltyPatron}/$repository" --limit 3
   done

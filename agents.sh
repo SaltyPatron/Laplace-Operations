@@ -169,7 +169,7 @@ EOF
   # the secret that reads the private repositories it checks out beside itself
   # (Laplace-Native too: it checks out Laplace-Operations, and every code repository's main sends Laplace-Operations the
   # repository_dispatch that deploys this machine with it)
-  case $repo in Laplace-Native|Laplace-postgres|Laplace-Engine|Laplace-Operations)
+  case $repo in Laplace-Native|Laplace-postgres|Laplace-Engine|Laplace-Operations|Laplace|Laplace-MCP|Laplace-UCI|Laplace-UI)
     if gh_op "secret list -R $owner/$repo" 2>/dev/null | grep -q "^LAPLACE_CHECKOUT"; then say "secret LAPLACE_CHECKOUT" "set"
     else tok=${LAPLACE_CHECKOUT_TOKEN:-$(gh_op "auth token" 2>/dev/null || true)}              # the operator's own gh credential reads them
       if [ -n "$tok" ]; then as_op "gh secret set LAPLACE_CHECKOUT -R $owner/$repo -b '$tok'" >/dev/null && say "secret LAPLACE_CHECKOUT" "set from the operator's gh login"

@@ -119,6 +119,7 @@ jobs:
       engine: ${{ steps.refs.outputs.engine }}
       mcp: ${{ steps.refs.outputs.mcp }}
       uci: ${{ steps.refs.outputs.uci }}
+      ui: ${{ steps.refs.outputs.ui }}
       salty_suite: ${{ steps.refs.outputs.salty_suite }}
       key: ${{ steps.refs.outputs.key }}
       current: ${{ steps.current.outputs.current }}
@@ -367,7 +368,7 @@ jobs:
             git fetch -q "$remote" main
             git checkout -q -B main FETCH_HEAD
             python3 .github/scripts/resolve-dependencies.py write-lock native=${{ needs.resolve.outputs.native }} \
-              postgres=${{ needs.resolve.outputs.postgres }} engine=${{ needs.resolve.outputs.engine }} mcp=${{ needs.resolve.outputs.mcp }} uci=${{ needs.resolve.outputs.uci }} salty_suite=${{ needs.resolve.outputs.salty_suite }}
+              postgres=${{ needs.resolve.outputs.postgres }} engine=${{ needs.resolve.outputs.engine }} mcp=${{ needs.resolve.outputs.mcp }} uci=${{ needs.resolve.outputs.uci }} ui=${{ needs.resolve.outputs.ui }} salty_suite=${{ needs.resolve.outputs.salty_suite }}
             if git diff --quiet -- components.lock.tsv; then
               echo "Verified unchanged lock $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
               exit 0
