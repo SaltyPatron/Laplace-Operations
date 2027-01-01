@@ -6,5 +6,5 @@ postgres	Laplace-postgres	018363919ced90680ca2a2c07066e57518eb106d
 engine	Laplace-Engine	bade425f32dbc9ce36ffc84484796b6078f92cba
 mcp	Laplace-MCP	867f81ff877adf5ea7c84cf8fb4da240dea58208
 uci	Laplace-UCI	ce400c0a3a5eb0d64577ab98b79e17911d769fc8
-ui	Laplace-UI	01f48da02e08b44616be2ffb366ade9222fb1c59
+ui	Laplace-UI	31ff95afc877b46dfe87ac6369dfee0cb28eab81
 salty_suite	Salty-Suite	aaaa25c8b52eb990e6d0f1e32f53815d913660eb
